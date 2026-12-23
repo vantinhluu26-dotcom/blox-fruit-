@@ -269,7 +269,7 @@ local function SendWebhook(title, desc, color, force)
 			title = title or "🌿 DEXOFCTB",
 			description = desc or "",
 			color = color or 0x4ADE80,
-			footer = { text = "🌿 DEXOFCTB V6 • " .. os.date("%H:%M:%S %d/%m/%Y") }
+			footer = { text = "🌿 DEXOFCTB V7 • " .. os.date("%H:%M:%S %d/%m/%Y") }
 		}}
 	})
 
@@ -424,7 +424,7 @@ end))
 
 -- ================= BAY ĐẾN NGƯỜI CHƠI & NOCLIP =================
 local function GetFlyTargetPlayer()
-	if Settings.FlyTargetName ~= "" then
+	if Settings.FlyTargetName ~= "" and Settings.FlyTargetName ~= "__NEAREST__" then
 		local low = string.lower(Settings.FlyTargetName)
 		for _, p in ipairs(Players:GetPlayers()) do
 			if p ~= LocalPlayer and (string.lower(p.Name) == low or string.lower(p.DisplayName) == low) then
@@ -529,13 +529,25 @@ local function QueueNext()
 	end)
 end
 
--- ================= HOP SERVER (THEO MẪU NotSameServers.json) =================
+-- ================= HOP SERVER (FIX + NotSameServers.json) =================
 local AllIDs = {}
+local FailedServers = {}
 local foundAnything = ""
 local actualHour = os.date("!*t").hour
 local hopToken, isHopping = 0, false
 local OldJobId = tostring(game.JobId)
 local StatusLbl
+
+local function ResetServerListIfNeeded()
+	actualHour = os.date("!*t").hour
+	if type(AllIDs) ~= "table" or #AllIDs == 0 or tonumber(AllIDs[1]) ~= tonumber(actualHour) then
+		AllIDs = { actualHour }
+		pcall(function()
+			if delfile and isfile and isfile(ServerFile) then delfile(ServerFile) end
+			if writefile then writefile(ServerFile, HttpService:JSONEncode(AllIDs)) end
+		end)
+	end
+end
 
 local loadedServers = pcall(function()
 	if isfile and readfile and isfile(ServerFile) then
@@ -545,12 +557,9 @@ local loadedServers = pcall(function()
 	end
 end)
 if not loadedServers or type(AllIDs) ~= "table" then
-	AllIDs = {}
-	table.insert(AllIDs, actualHour)
-	pcall(function()
-		if writefile then writefile(ServerFile, HttpService:JSONEncode(AllIDs)) end
-	end)
+	AllIDs = { actualHour }
 end
+ResetServerListIfNeeded()
 
 local function StopHop(reason)
 	hopToken += 1
@@ -560,89 +569,120 @@ local function StopHop(reason)
 	if StatusLbl then StatusLbl.Text = reason or "⏸️ Đã dừng Hop" end
 end
 
-local function TPReturner(token)
-	if Destroyed or not isHopping or token ~= hopToken then return end
-
-	local Site
-	local reqUrl
-	if foundAnything == "" then
-		reqUrl = "https://games.roblox.com/v1/games/" .. PlaceID .. "/servers/Public?sortOrder=Asc&limit=100"
-	else
-		reqUrl = "https://games.roblox.com/v1/games/" .. PlaceID .. "/servers/Public?sortOrder=Asc&limit=100&cursor=" .. foundAnything
+local function FetchServerPage(cursor)
+	local url = ("https://games.roblox.com/v1/games/%s/servers/Public?sortOrder=Asc&limit=100"):format(PlaceID)
+	if cursor and cursor ~= "" and cursor ~= "null" then
+		url = url .. "&cursor=" .. HttpService:UrlEncode(cursor)
 	end
 
-	local okGet, raw = pcall(function() return game:HttpGet(reqUrl) end)
+	local okGet, raw = pcall(function() return game:HttpGet(url) end)
+	if not okGet or type(raw) ~= "string" or #raw < 10 then
+		local okReq, res = HttpReq({ Url = url, Method = "GET" })
+		if okReq and res and type(res.Body) == "string" then
+			raw = res.Body
+			okGet = true
+		end
+	end
 	if not okGet or type(raw) ~= "string" then
-		NotifyHopResult("FAIL", "Lỗi gọi API server Roblox", "API", #Players:GetPlayers())
-		return
+		return nil, "Lỗi gọi API server Roblox"
 	end
 
 	local okDec, decoded = pcall(function() return HttpService:JSONDecode(raw) end)
 	if not okDec or type(decoded) ~= "table" or type(decoded.data) ~= "table" then
-		NotifyHopResult("FAIL", "Lỗi parse JSON server list", "JSON", #Players:GetPlayers())
-		return
+		return nil, "Lỗi parse JSON server list"
 	end
-	Site = decoded
+	return decoded, nil
+end
 
-	if Site.nextPageCursor and Site.nextPageCursor ~= "null" and Site.nextPageCursor ~= nil then
-		foundAnything = Site.nextPageCursor
+local function IsServerVisited(id)
+	if id == OldJobId or FailedServers[id] then return true end
+	for i = 2, #AllIDs do
+		if tostring(AllIDs[i]) == id then return true end
+	end
+	return false
+end
+
+local function TPReturner(token)
+	if Destroyed or not isHopping or token ~= hopToken then return false end
+	ResetServerListIfNeeded()
+
+	local site, errMsg = FetchServerPage(foundAnything)
+	if not site then
+		if StatusLbl then StatusLbl.Text = "⚠️ " .. tostring(errMsg) end
+		NotifyHopResult("FAIL", tostring(errMsg), "API", #Players:GetPlayers())
+		return false
 	end
 
-	local num = 0
-	for _, v in pairs(Site.data) do
-		if Destroyed or not isHopping or token ~= hopToken then return end
-		local Possible = true
-		local ID = tostring(v.id)
-		if ID ~= "" and ID ~= OldJobId and tonumber(v.maxPlayers) > tonumber(v.playing) then
-			for _, Existing in pairs(AllIDs) do
-				if num ~= 0 then
-					if ID == tostring(Existing) then
-						Possible = false
-					end
-				else
-					if tonumber(actualHour) ~= tonumber(Existing) then
-						pcall(function()
-							if delfile and isfile and isfile(ServerFile) then delfile(ServerFile) end
-							AllIDs = {}
-							table.insert(AllIDs, actualHour)
-						end)
-					end
-				end
-				num = num + 1
-			end
-			if Possible == true then
-				table.insert(AllIDs, ID)
-				task.wait()
-				QueueNext()
-				SaveHopState({ fromJob = OldJobId, targetJob = ID, time = os.time() })
-				local okHop, errHop = pcall(function()
-					if writefile then writefile(ServerFile, HttpService:JSONEncode(AllIDs)) end
-					task.wait()
-					TeleportService:TeleportToPlaceInstance(PlaceID, ID, Players.LocalPlayer)
-				end)
-				if not okHop then
-					queued = false
-					ClearHopState()
-					NotifyHopResult("FAIL", "Teleport lỗi: " .. tostring(errHop), ID, tostring(v.playing) .. "/" .. tostring(v.maxPlayers))
-				end
-				task.wait(4)
-			end
+	if site.nextPageCursor and site.nextPageCursor ~= "null" and site.nextPageCursor ~= "" then
+		foundAnything = tostring(site.nextPageCursor)
+	else
+		foundAnything = ""
+	end
+
+	local candidates = {}
+	for _, v in ipairs(site.data) do
+		local id = tostring(v.id or "")
+		local playing = tonumber(v.playing) or 0
+		local maxP = tonumber(v.maxPlayers) or 0
+		if id ~= "" and maxP > 0 and playing < maxP and not IsServerVisited(id) then
+			table.insert(candidates, { id = id, playing = playing, maxP = maxP })
 		end
 	end
+
+	if #candidates == 0 then
+		if foundAnything == "" then
+			table.clear(FailedServers)
+			AllIDs = { actualHour }
+			pcall(function() if writefile then writefile(ServerFile, HttpService:JSONEncode(AllIDs)) end end)
+		end
+		return false
+	end
+
+	for _, item in ipairs(candidates) do
+		if Destroyed or not isHopping or token ~= hopToken then return false end
+
+		table.insert(AllIDs, item.id)
+		pcall(function() if writefile then writefile(ServerFile, HttpService:JSONEncode(AllIDs)) end end)
+		QueueNext()
+		SaveHopState({ fromJob = OldJobId, targetJob = item.id, time = os.time() })
+
+		if StatusLbl then
+			StatusLbl.Text = ("🚀 Đang hop -> %s (%d/%d)"):format(string.sub(item.id, 1, 8), item.playing, item.maxP)
+		end
+
+		local okHop, errHop = pcall(function()
+			TeleportService:TeleportToPlaceInstance(PlaceID, item.id, LocalPlayer)
+		end)
+		if okHop then
+			task.wait(4.5)
+			return true
+		else
+			FailedServers[item.id] = true
+			queued = false
+			ClearHopState()
+			NotifyHopResult("FAIL", "Teleport lỗi: " .. tostring(errHop), item.id, item.playing .. "/" .. item.maxP)
+			task.wait(0.8)
+		end
+	end
+	return false
 end
 
 local function ServerHop(token)
+	local emptyRounds = 0
 	while not Destroyed and isHopping and token == hopToken do
-		local ok, err = pcall(function()
-			TPReturner(token)
-			if foundAnything ~= "" and isHopping and token == hopToken then
-				TPReturner(token)
+		local moved = TPReturner(token)
+		if not moved then
+			emptyRounds += 1
+			if emptyRounds >= 3 then
+				foundAnything = ""
+				emptyRounds = 0
+				NotifyHopResult("FAIL", "Đã quét hết trang server khả dụng, thử lại...", "SCAN", #Players:GetPlayers())
 			end
-		end)
-		if not ok then
-			NotifyHopResult("FAIL", "Vòng lặp hop lỗi: " .. tostring(err), "LOOP", #Players:GetPlayers())
+			task.wait(2.2)
+		else
+			emptyRounds = 0
+			task.wait(2.5)
 		end
-		task.wait(1)
 	end
 end
 
@@ -723,7 +763,7 @@ Instance.new("UICorner", Top).CornerRadius = UDim.new(0, 14)
 
 local Title = Instance.new("TextLabel", Top)
 Title.Size = UDim2.new(1, -180, 1, 0); Title.Position = UDim2.new(0, 14, 0, 0); Title.BackgroundTransparency = 1
-Title.Text = "🌿 DEXOFCTB V6 • ULTRA MINT"; Title.TextColor3 = Color3.fromRGB(187, 247, 208); Title.Font = Enum.Font.GothamBold; Title.TextSize = 12; Title.TextXAlignment = Enum.TextXAlignment.Left; Title.ZIndex = 12
+Title.Text = "🌿 DEXOFCTB V7 • ULTRA MINT"; Title.TextColor3 = Color3.fromRGB(187, 247, 208); Title.Font = Enum.Font.GothamBold; Title.TextSize = 12; Title.TextXAlignment = Enum.TextXAlignment.Left; Title.ZIndex = 12
 
 local TelemetryLbl = Instance.new("TextLabel", Top)
 TelemetryLbl.Size = UDim2.new(0, 130, 1, 0); TelemetryLbl.Position = UDim2.new(1, -172, 0, 0); TelemetryLbl.BackgroundTransparency = 1
@@ -769,7 +809,7 @@ local function MakeTabBtn(text, y)
 	return b
 end
 
-local TabHopBtn   = MakeTabBtn("🌐 Hop Asc", 6)
+local TabHopBtn   = MakeTabBtn("🌐 Hop Fix", 6)
 local TabFlyBtn   = MakeTabBtn("🕊️ Bay & Move", 44)
 local TabAimBtn   = MakeTabBtn("🎯 Aim Giữ", 82)
 local TabLagBtn   = MakeTabBtn("⚡ Fix Lag+", 120)
@@ -815,7 +855,7 @@ Instance.new("UICorner", ToggleHop).CornerRadius = UDim.new(0, 7)
 
 local HopNow = Instance.new("TextButton", PanelHop)
 HopNow.Size = UDim2.new(1, -20, 0, 34); HopNow.Position = UDim2.new(0, 10, 0, 50); HopNow.BackgroundColor3 = Color3.fromRGB(34, 150, 96)
-HopNow.Text = "🌐 SERVER HOP (Asc)"; HopNow.TextColor3 = Color3.fromRGB(255, 255, 255); HopNow.Font = Enum.Font.GothamBold; HopNow.TextSize = 11
+HopNow.Text = "🌐 SERVER HOP (FIX)"; HopNow.TextColor3 = Color3.fromRGB(255, 255, 255); HopNow.Font = Enum.Font.GothamBold; HopNow.TextSize = 11
 Instance.new("UICorner", HopNow).CornerRadius = UDim.new(0, 8)
 
 local CopyJobBtn = Instance.new("TextButton", PanelHop)
@@ -823,32 +863,55 @@ CopyJobBtn.Size = UDim2.new(0.48, -12, 0, 30); CopyJobBtn.Position = UDim2.new(0
 CopyJobBtn.Text = "📋 COPY JOBID"; CopyJobBtn.TextColor3 = Color3.fromRGB(187, 247, 208); CopyJobBtn.Font = Enum.Font.GothamBold; CopyJobBtn.TextSize = 10
 Instance.new("UICorner", CopyJobBtn).CornerRadius = UDim.new(0, 7)
 
+local ClearHopCacheBtn = Instance.new("TextButton", PanelHop)
+ClearHopCacheBtn.Size = UDim2.new(0.48, -12, 0, 30); ClearHopCacheBtn.Position = UDim2.new(0.52, 2, 0, 92); ClearHopCacheBtn.BackgroundColor3 = Color3.fromRGB(56, 78, 68)
+ClearHopCacheBtn.Text = "🗑️ XÓA CACHE HOP"; ClearHopCacheBtn.TextColor3 = Color3.fromRGB(220, 252, 231); ClearHopCacheBtn.Font = Enum.Font.GothamBold; ClearHopCacheBtn.TextSize = 10
+Instance.new("UICorner", ClearHopCacheBtn).CornerRadius = UDim.new(0, 7)
+
 local AntiAfkBtn = Instance.new("TextButton", PanelHop)
-AntiAfkBtn.Size = UDim2.new(0.48, -12, 0, 30); AntiAfkBtn.Position = UDim2.new(0.52, 2, 0, 92); AntiAfkBtn.Font = Enum.Font.GothamBold; AntiAfkBtn.TextSize = 10
+AntiAfkBtn.Size = UDim2.new(1, -20, 0, 28); AntiAfkBtn.Position = UDim2.new(0, 10, 0, 128); AntiAfkBtn.Font = Enum.Font.GothamBold; AntiAfkBtn.TextSize = 10
 Instance.new("UICorner", AntiAfkBtn).CornerRadius = UDim.new(0, 7)
 
 StatusLbl = Instance.new("TextLabel", PanelHop)
-StatusLbl.Size = UDim2.new(1, -20, 0, 76); StatusLbl.Position = UDim2.new(0, 10, 0, 132); StatusLbl.BackgroundTransparency = 1
+StatusLbl.Size = UDim2.new(1, -20, 0, 56); StatusLbl.Position = UDim2.new(0, 10, 0, 162); StatusLbl.BackgroundTransparency = 1
 StatusLbl.TextWrapped = true; StatusLbl.TextColor3 = Color3.fromRGB(187, 247, 208); StatusLbl.Font = Enum.Font.GothamSemibold; StatusLbl.TextSize = 11; StatusLbl.TextXAlignment = Enum.TextXAlignment.Left
 
--- Tab Bay & Move
+-- Tab Bay & Move (Thêm danh sách chọn người chơi + nút Làm mới)
 local FlyTargetBox = Instance.new("TextBox", PanelFly)
-FlyTargetBox.Size = UDim2.new(1, -20, 0, 32); FlyTargetBox.Position = UDim2.new(0, 10, 0, 10); FlyTargetBox.BackgroundColor3 = Color3.fromRGB(26, 52, 40)
-FlyTargetBox.Text = Settings.FlyTargetName; FlyTargetBox.PlaceholderText = "Tên người chơi (trống = gần nhất)"; FlyTargetBox.TextColor3 = Color3.fromRGB(220, 252, 231); FlyTargetBox.Font = Enum.Font.Gotham; FlyTargetBox.TextSize = 11; FlyTargetBox.ClearTextOnFocus = false
+FlyTargetBox.Size = UDim2.new(0.70, -12, 0, 30); FlyTargetBox.Position = UDim2.new(0, 10, 0, 8); FlyTargetBox.BackgroundColor3 = Color3.fromRGB(26, 52, 40)
+FlyTargetBox.Text = (Settings.FlyTargetName == "__NEAREST__" and "" or Settings.FlyTargetName)
+FlyTargetBox.PlaceholderText = "Tên người chơi (trống = gần nhất)"
+FlyTargetBox.TextColor3 = Color3.fromRGB(220, 252, 231); FlyTargetBox.Font = Enum.Font.Gotham; FlyTargetBox.TextSize = 10; FlyTargetBox.ClearTextOnFocus = false
 Instance.new("UICorner", FlyTargetBox).CornerRadius = UDim.new(0, 7)
 
+local RefreshPlayersBtn = Instance.new("TextButton", PanelFly)
+RefreshPlayersBtn.Size = UDim2.new(0.28, -6, 0, 30); RefreshPlayersBtn.Position = UDim2.new(0.72, 0, 0, 8); RefreshPlayersBtn.BackgroundColor3 = Color3.fromRGB(34, 150, 96)
+RefreshPlayersBtn.Text = "🔄 LÀM MỚI"; RefreshPlayersBtn.TextColor3 = Color3.fromRGB(255, 255, 255); RefreshPlayersBtn.Font = Enum.Font.GothamBold; RefreshPlayersBtn.TextSize = 9
+Instance.new("UICorner", RefreshPlayersBtn).CornerRadius = UDim.new(0, 7)
+
+local PlayerListFrame = Instance.new("ScrollingFrame", PanelFly)
+PlayerListFrame.Size = UDim2.new(1, -20, 0, 86); PlayerListFrame.Position = UDim2.new(0, 10, 0, 42); PlayerListFrame.BackgroundColor3 = Color3.fromRGB(12, 25, 20); PlayerListFrame.ScrollBarThickness = 3
+Instance.new("UICorner", PlayerListFrame).CornerRadius = UDim.new(0, 7)
+local PlayerListLayout = Instance.new("UIListLayout", PlayerListFrame)
+PlayerListLayout.Padding = UDim.new(0, 4)
+
 local FlyBtn = Instance.new("TextButton", PanelFly)
-FlyBtn.Size = UDim2.new(1, -20, 0, 34); FlyBtn.Position = UDim2.new(0, 10, 0, 50); FlyBtn.Font = Enum.Font.GothamBold; FlyBtn.TextSize = 11
+FlyBtn.Size = UDim2.new(0.56, -12, 0, 32); FlyBtn.Position = UDim2.new(0, 10, 0, 134); FlyBtn.Font = Enum.Font.GothamBold; FlyBtn.TextSize = 10
 Instance.new("UICorner", FlyBtn).CornerRadius = UDim.new(0, 8)
 
+local NoclipBtn = Instance.new("TextButton", PanelFly)
+NoclipBtn.Size = UDim2.new(0.42, -6, 0, 32); NoclipBtn.Position = UDim2.new(0.58, 0, 0, 134); NoclipBtn.Font = Enum.Font.GothamBold; NoclipBtn.TextSize = 10
+Instance.new("UICorner", NoclipBtn).CornerRadius = UDim.new(0, 8)
+
 local FlySpeedBox = Instance.new("TextBox", PanelFly)
-FlySpeedBox.Size = UDim2.new(1, -20, 0, 30); FlySpeedBox.Position = UDim2.new(0, 10, 0, 92); FlySpeedBox.BackgroundColor3 = Color3.fromRGB(26, 52, 40)
-FlySpeedBox.Text = tostring(Settings.FlySpeed); FlySpeedBox.TextColor3 = Color3.fromRGB(134, 239, 172); FlySpeedBox.Font = Enum.Font.GothamBold; FlySpeedBox.TextSize = 11; FlySpeedBox.ClearTextOnFocus = false
+FlySpeedBox.Size = UDim2.new(0.56, -12, 0, 30); FlySpeedBox.Position = UDim2.new(0, 10, 0, 172); FlySpeedBox.BackgroundColor3 = Color3.fromRGB(26, 52, 40)
+FlySpeedBox.Text = tostring(Settings.FlySpeed); FlySpeedBox.TextColor3 = Color3.fromRGB(134, 239, 172); FlySpeedBox.Font = Enum.Font.GothamBold; FlySpeedBox.TextSize = 10; FlySpeedBox.ClearTextOnFocus = false
 Instance.new("UICorner", FlySpeedBox).CornerRadius = UDim.new(0, 7)
 
-local NoclipBtn = Instance.new("TextButton", PanelFly)
-NoclipBtn.Size = UDim2.new(1, -20, 0, 32); NoclipBtn.Position = UDim2.new(0, 10, 0, 130); NoclipBtn.Font = Enum.Font.GothamBold; NoclipBtn.TextSize = 11
-Instance.new("UICorner", NoclipBtn).CornerRadius = UDim.new(0, 8)
+local StopAllBtn = Instance.new("TextButton", PanelFly)
+StopAllBtn.Size = UDim2.new(0.42, -6, 0, 30); StopAllBtn.Position = UDim2.new(0.58, 0, 0, 172); StopAllBtn.BackgroundColor3 = Color3.fromRGB(185, 65, 85)
+StopAllBtn.Text = "🛑 DỪNG HẾT"; StopAllBtn.TextColor3 = Color3.fromRGB(255, 255, 255); StopAllBtn.Font = Enum.Font.GothamBold; StopAllBtn.TextSize = 10
+Instance.new("UICorner", StopAllBtn).CornerRadius = UDim.new(0, 7)
 
 -- Tab Aim Giữ
 local AimBtn = Instance.new("TextButton", PanelAim)
@@ -978,6 +1041,49 @@ Instance.new("UICorner", CopyInviteBtn).CornerRadius = UDim.new(0, 8)
 -- ================= LOGIC =================
 local remain = Settings.Minutes * 60
 
+local function RefreshPlayerList()
+	for _, child in ipairs(PlayerListFrame:GetChildren()) do
+		if child:IsA("TextButton") then child:Destroy() end
+	end
+
+	local function AddRow(label, targetName, isSelected)
+		local btn = Instance.new("TextButton", PlayerListFrame)
+		btn.Size = UDim2.new(1, -8, 0, 24)
+		btn.BackgroundColor3 = isSelected and Color3.fromRGB(74, 222, 128) or Color3.fromRGB(28, 58, 45)
+		btn.TextColor3 = isSelected and Color3.fromRGB(12, 25, 20) or Color3.fromRGB(220, 252, 231)
+		btn.Font = Enum.Font.GothamBold
+		btn.TextSize = 10
+		btn.TextTruncate = Enum.TextTruncate.AtEnd
+		btn.Text = label
+		Instance.new("UICorner", btn).CornerRadius = UDim.new(0, 6)
+		TrackConn(btn.MouseButton1Click:Connect(function()
+			Settings.FlyTargetName = targetName
+			FlyTargetBox.Text = (targetName == "__NEAREST__" and "" or targetName)
+			SaveCfg()
+			RefreshPlayerList()
+		end))
+	end
+
+	local isNearest = (Settings.FlyTargetName == "" or Settings.FlyTargetName == "__NEAREST__")
+	AddRow("🎯 Gần nhất (Auto)", "__NEAREST__", isNearest)
+
+	local myRoot = LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart")
+	for _, plr in ipairs(Players:GetPlayers()) do
+		if plr ~= LocalPlayer then
+			local distText = ""
+			local tRoot = plr.Character and plr.Character:FindFirstChild("HumanoidRootPart")
+			if myRoot and tRoot then
+				distText = string.format(" [%dm]", math.floor((myRoot.Position - tRoot.Position).Magnitude))
+			end
+			local selected = (string.lower(Settings.FlyTargetName) == string.lower(plr.Name))
+			AddRow(string.format("%s (@%s)%s", plr.DisplayName, plr.Name, distText), plr.Name, selected)
+		end
+	end
+
+	local count = math.max(1, #PlayerListFrame:GetChildren() - 1)
+	PlayerListFrame.CanvasSize = UDim2.new(0, 0, 0, count * 28)
+end
+
 local function RenderChat()
 	if #ChatHistory == 0 then
 		ChatLogLbl.Text = "🌿 Chưa có tin nhắn. Lịch sử tự lưu khi out."
@@ -1030,7 +1136,7 @@ local function RefreshUI()
 	AntiAfkBtn.BackgroundColor3 = Settings.AntiAFK and Color3.fromRGB(74, 222, 128) or Color3.fromRGB(28, 58, 45)
 	AntiAfkBtn.TextColor3 = Settings.AntiAFK and Color3.fromRGB(12, 25, 20) or Color3.fromRGB(220, 252, 231)
 
-	FlyBtn.Text = Settings.FlyEnabled and "🕊️ BAY ĐẾN NGƯỜI CHƠI: BẬT" or "🕊️ BAY ĐẾN NGƯỜI CHƠI: TẮT"
+	FlyBtn.Text = Settings.FlyEnabled and "🕊️ BAY: BẬT" or "🕊️ BAY: TẮT"
 	FlyBtn.BackgroundColor3 = Settings.FlyEnabled and Color3.fromRGB(74, 222, 128) or Color3.fromRGB(28, 58, 45)
 	FlyBtn.TextColor3 = Settings.FlyEnabled and Color3.fromRGB(12, 25, 20) or Color3.fromRGB(220, 252, 231)
 
@@ -1076,17 +1182,41 @@ TrackConn(CopyJobBtn.MouseButton1Click:Connect(function()
 	CopyJobBtn.Text = "✅ ĐÃ COPY!"
 	task.delay(1.5, function() CopyJobBtn.Text = "📋 COPY JOBID" end)
 end))
+TrackConn(ClearHopCacheBtn.MouseButton1Click:Connect(function()
+	foundAnything = ""
+	table.clear(FailedServers)
+	AllIDs = { actualHour }
+	pcall(function()
+		if delfile and isfile and isfile(ServerFile) then delfile(ServerFile) end
+		if writefile then writefile(ServerFile, HttpService:JSONEncode(AllIDs)) end
+	end)
+	ShowBanner("Đã xóa cache Hop!")
+end))
 TrackConn(AntiAfkBtn.MouseButton1Click:Connect(function()
 	Settings.AntiAFK = not Settings.AntiAFK; SaveCfg(); RefreshUI()
 end))
 
-TrackConn(FlyTargetBox.FocusLost:Connect(function() Settings.FlyTargetName = FlyTargetBox.Text; SaveCfg() end))
+TrackConn(RefreshPlayersBtn.MouseButton1Click:Connect(RefreshPlayerList))
+TrackConn(FlyTargetBox.FocusLost:Connect(function()
+	Settings.FlyTargetName = FlyTargetBox.Text
+	SaveCfg()
+	RefreshPlayerList()
+end))
 TrackConn(FlyBtn.MouseButton1Click:Connect(function() Settings.FlyEnabled = not Settings.FlyEnabled; SaveCfg(); RefreshUI() end))
 TrackConn(FlySpeedBox.FocusLost:Connect(function()
 	local v = tonumber(FlySpeedBox.Text)
 	if v then Settings.FlySpeed = math.clamp(v, 20, 300); FlySpeedBox.Text = tostring(Settings.FlySpeed); SaveCfg() end
 end))
 TrackConn(NoclipBtn.MouseButton1Click:Connect(function() Settings.NoclipEnabled = not Settings.NoclipEnabled; SaveCfg(); RefreshUI() end))
+TrackConn(StopAllBtn.MouseButton1Click:Connect(function()
+	Settings.FlyEnabled = false
+	Settings.NoclipEnabled = false
+	Settings.AimEnabled = false
+	LockedPlayer = nil
+	SaveCfg()
+	RefreshUI()
+	ShowBanner("Đã tắt Bay, Noclip & Aim")
+end))
 
 TrackConn(AimBtn.MouseButton1Click:Connect(function() Settings.AimEnabled = not Settings.AimEnabled; LockedPlayer = nil; SaveCfg(); RefreshUI() end))
 local draggingHold = false
@@ -1099,10 +1229,10 @@ TrackConn(HoldTrack.InputBegan:Connect(function(input)
 	if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then draggingHold = true; UpdateHoldFromX(input.Position.X) end
 end))
 TrackConn(UserInputService.InputChanged:Connect(function(input)
-	if draggingHold and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then UpdateHoldFromX(input.Position.X) end
+	if draggingHold and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType.Touch) then UpdateHoldFromX(input.Position.X) end
 end))
 TrackConn(UserInputService.InputEnded:Connect(function(input)
-	if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then draggingHold = false end
+	if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType.Touch then draggingHold = false end
 end))
 TrackConn(AimRangeBox.FocusLost:Connect(function()
 	local v = tonumber(AimRangeBox.Text)
@@ -1133,7 +1263,7 @@ TrackConn(ChatApiBox.FocusLost:Connect(function() Settings.ChatEndpoint = string
 TrackConn(HookToggle.MouseButton1Click:Connect(function() Settings.WebhookURL = NormalizeWebhook(HookBox.Text); Settings.WebhookEnabled = not Settings.WebhookEnabled; SaveCfg(); RefreshUI() end))
 TrackConn(HookTest.MouseButton1Click:Connect(function()
 	Settings.WebhookURL = NormalizeWebhook(HookBox.Text); HookBox.Text = Settings.WebhookURL; Settings.WebhookEnabled = true; SaveCfg(); RefreshUI()
-	table.insert(Threads, task.spawn(function() SendWebhook("🌿 DEXOFCTB V6 • Test", "Webhook sẵn sàng báo cả Hop thành công & thất bại.", 0x4ADE80, true) end))
+	table.insert(Threads, task.spawn(function() SendWebhook("🌿 DEXOFCTB V7 • Test", "Webhook sẵn sàng báo cả Hop thành công & thất bại.", 0x4ADE80, true) end))
 end))
 
 TrackConn(ChatSend.MouseButton1Click:Connect(function()
@@ -1173,17 +1303,23 @@ TrackConn(CircleToggle.MouseButton1Click:Connect(function() CircleToggle.Visible
 TrackConn(TeleportService.TeleportInitFailed:Connect(function(_, errMsg)
 	queued = false
 	local st = ReadHopState()
+	if st and st.targetJob then FailedServers[tostring(st.targetJob)] = true end
 	ClearHopState()
 	NotifyHopResult("FAIL", "TeleportInitFailed: " .. tostring(errMsg or "Không rõ"), st and st.targetJob or "N/A", #Players:GetPlayers())
 	if StatusLbl then StatusLbl.Text = "⚠️ Hop thất bại, tự đổi server khác..." end
 end))
 
+TrackConn(Players.PlayerAdded:Connect(function() if not Destroyed then RefreshPlayerList() end end))
+TrackConn(Players.PlayerRemoving:Connect(function() if not Destroyed then RefreshPlayerList() end end))
+
 TrackConn(LocalPlayer.CharacterAdded:Connect(function()
 	task.wait(0.8)
 	LockedPlayer = nil
+	RefreshPlayerList()
 	if Settings.LowFPS then ApplyLagPercent(Settings.LagPercent) end
 end))
 
+RefreshPlayerList()
 RefreshUI()
 
 table.insert(Threads, task.spawn(function()
