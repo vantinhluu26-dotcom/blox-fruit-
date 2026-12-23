@@ -34,9 +34,17 @@ end
 
 local function SafeGuiParent()
 	local ok, h = pcall(function() return gethui and gethui() end)
-	if ok and h then return h end
+	if ok and typeof(h) == "Instance" then return h end
 	local ok2, cg = pcall(function() return cloneref and cloneref(CoreGui) or CoreGui end)
-	return (ok2 and cg) or LocalPlayer:WaitForChild("PlayerGui")
+	if ok2 and typeof(cg) == "Instance" then
+		local testOk = pcall(function()
+			local f = Instance.new("Folder")
+			f.Parent = cg
+			f:Destroy()
+		end)
+		if testOk then return cg end
+	end
+	return LocalPlayer:WaitForChild("PlayerGui")
 end
 
 local function CopyText(txt)
@@ -96,7 +104,7 @@ local Settings = {
 	FlySpeed = 85,
 	FlyTargetName = "",
 	NoclipEnabled = false,
-	HopMode = "LOW", -- "LOW" (ít người), "ALL" (random toàn bộ), "RANGE" (8-9P)
+	HopMode = "LOW",
 	HopMinPlayers = 8,
 	HopMaxPlayers = 9,
 	WebhookEnabled = false,
@@ -315,7 +323,6 @@ local function NotifyHopResult(status, detail, targetId, playersCount)
 	table.insert(Threads, task.spawn(function() SendWebhook(title, msg, color) end))
 end
 
--- Kiểm tra kết quả hop từ phiên trước
 table.insert(Threads, task.spawn(function()
 	task.wait(2.5)
 	local prev = ReadHopState()
@@ -422,7 +429,7 @@ local function GetFlyTargetPlayer()
 	return nearest
 end
 
-TrackConn(RunService.Stepped:Connect(function()
+TrackConn(RunService.Stepped:Connect(function(_, dt)
 	if Destroyed then return end
 	local char = LocalPlayer.Character
 	if not char then return end
@@ -444,7 +451,7 @@ TrackConn(RunService.Stepped:Connect(function()
 			local delta = dest - root.Position
 			local dist = delta.Magnitude
 			if dist > 3 then
-				local step = math.min(dist, Settings.FlySpeed * RunService.Stepped:Wait())
+				local step = math.min(dist, Settings.FlySpeed * (dt or 0.016))
 				root.AssemblyLinearVelocity = Vector3.zero
 				root.CFrame = CFrame.new(root.Position + delta.Unit * step, tRoot.Position)
 			end
@@ -566,7 +573,7 @@ local function CollectAllServersPool(maxPages)
 	local pool = {}
 	local cursor = ""
 	local sortDir = (Settings.HopMode == "LOW") and "Asc" or ((math.random(1, 2) == 1) and "Desc" or "Asc")
-	for page = 1, (maxPages or 4) do
+	for _ = 1, (maxPages or 4) do
 		if Destroyed or not isHopping then break end
 		local url = ("https://games.roblox.com/v1/games/%s/servers/Public?sortOrder=%s&limit=100"):format(PlaceID, sortDir)
 		if cursor ~= "" then url = url .. "&cursor=" .. cursor end
@@ -602,7 +609,7 @@ local function TryHopOnce(token)
 	local pool = CollectAllServersPool(4)
 	if #pool == 0 then
 		AllIDs = { actualHour }
-		NotifyHopResult("FAIL", "Không lấy được danh sách server khả dụng (API/đã quét hết)", "NONE", #Players:GetPlayers())
+		NotifyHopResult("FAIL", "Không lấy được danh sách server khả dụng", "NONE", #Players:GetPlayers())
 		task.wait(2.5)
 		return false
 	end
@@ -613,11 +620,7 @@ local function TryHopOnce(token)
 		local lowest = pool[1].playing
 		local lowBucket = {}
 		for _, item in ipairs(pool) do
-			if item.playing <= lowest + 1 then
-				table.insert(lowBucket, item)
-			else
-				break
-			end
+			if item.playing <= lowest + 1 then table.insert(lowBucket, item) else break end
 		end
 		picked = PickRandom(lowBucket)
 	elseif Settings.HopMode == "RANGE" then
@@ -674,27 +677,33 @@ local function StartHop()
 	end))
 end
 
--- ================= GIAO DIỆN NÂNG CẤP (DARK MINT V5) =================
+-- ================= GIAO DIỆN NÂNG CẤP (FIX HIỂN THỊ + KÉO THẢ) =================
 local ParentGui = SafeGuiParent()
 for _, c in ipairs(ParentGui:GetChildren()) do
 	if c:GetAttribute("DEXOFCTB_UI") == true then pcall(function() c:Destroy() end) end
 end
 
 local Gui = Instance.new("ScreenGui")
-Gui.Name = RandName(14); Gui:SetAttribute("DEXOFCTB_UI", true); Gui.ResetOnSpawn = false; Gui.Parent = ParentGui
+Gui.Name = RandName(14)
+Gui:SetAttribute("DEXOFCTB_UI", true)
+Gui.ResetOnSpawn = false
+Gui.IgnoreGuiInset = true
+Gui.DisplayOrder = 999999
+Gui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+Gui.Parent = ParentGui
 
 local Banner = Instance.new("Frame")
 Banner.Size = UDim2.new(0, 350, 0, 44); Banner.Position = UDim2.new(0.5, -175, 0, -60)
-Banner.BackgroundColor3 = Color3.fromRGB(16, 38, 29); Banner.Visible = false; Banner.Parent = Gui
+Banner.BackgroundColor3 = Color3.fromRGB(16, 38, 29); Banner.Visible = false; Banner.ZIndex = 20; Banner.Parent = Gui
 Instance.new("UICorner", Banner).CornerRadius = UDim.new(0, 10)
 Instance.new("UIStroke", Banner).Color = Color3.fromRGB(74, 222, 128)
 local BannerLbl = Instance.new("TextLabel", Banner)
 BannerLbl.Size = UDim2.new(1, -16, 1, 0); BannerLbl.Position = UDim2.new(0, 8, 0, 0); BannerLbl.BackgroundTransparency = 1
-BannerLbl.TextTruncate = Enum.TextTruncate.AtEnd; BannerLbl.Font = Enum.Font.GothamBold; BannerLbl.TextSize = 11; BannerLbl.TextColor3 = Color3.fromRGB(220, 252, 231)
+BannerLbl.TextTruncate = Enum.TextTruncate.AtEnd; BannerLbl.Font = Enum.Font.GothamBold; BannerLbl.TextSize = 11; BannerLbl.TextColor3 = Color3.fromRGB(220, 252, 231); BannerLbl.ZIndex = 21
 
 local function ShowBanner(msg)
 	Banner.Visible = true; BannerLbl.Text = "📢 " .. tostring(msg)
-	TweenService:Create(Banner, TweenInfo.new(0.25), { Position = UDim2.new(0.5, -175, 0, 12) }):Play()
+	TweenService:Create(Banner, TweenInfo.new(0.25), { Position = UDim2.new(0.5, -175, 0, 16) }):Play()
 	task.delay(4.5, function()
 		if not Destroyed and Banner then
 			local tw = TweenService:Create(Banner, TweenInfo.new(0.25), { Position = UDim2.new(0.5, -175, 0, -60) })
@@ -703,47 +712,79 @@ local function ShowBanner(msg)
 	end)
 end
 
-local CircleToggle = Instance.new("ImageButton")
-CircleToggle.Size = UDim2.new(0, 50, 0, 50); CircleToggle.Position = UDim2.new(1, -64, 0, 12)
-CircleToggle.BackgroundColor3 = Color3.fromRGB(20, 48, 36); CircleToggle.Image = "https://images.unsplash.com/photo-1578632767115-351597cf2477?w=200"
-CircleToggle.ScaleType = Enum.ScaleType.Crop; CircleToggle.Visible = false; CircleToggle.Parent = Gui
+local CircleToggle = Instance.new("TextButton")
+CircleToggle.Size = UDim2.new(0, 52, 0, 52); CircleToggle.Position = UDim2.new(1, -68, 0, 16)
+CircleToggle.BackgroundColor3 = Color3.fromRGB(20, 48, 36); CircleToggle.Text = "🌿"; CircleToggle.TextSize = 22
+CircleToggle.TextColor3 = Color3.fromRGB(187, 247, 208); CircleToggle.Font = Enum.Font.GothamBold
+CircleToggle.Visible = false; CircleToggle.ZIndex = 30; CircleToggle.Parent = Gui
 Instance.new("UICorner", CircleToggle).CornerRadius = UDim.new(1, 0)
-Instance.new("UIStroke", CircleToggle).Color = Color3.fromRGB(74, 222, 128).Thickness = 2
+Instance.new("UIStroke", CircleToggle).Color = Color3.fromRGB(74, 222, 128)
 
 local Root = Instance.new("Frame")
 Root.Size = UDim2.new(0, 500, 0, 304); Root.Position = UDim2.new(0.5, -250, 0.5, -152)
-Root.BackgroundColor3 = Color3.fromRGB(12, 25, 20); Root.Parent = Gui
+Root.BackgroundColor3 = Color3.fromRGB(12, 25, 20); Root.Visible = true; Root.ZIndex = 10; Root.Parent = Gui
 Instance.new("UICorner", Root).CornerRadius = UDim.new(0, 14)
 local rootStroke = Instance.new("UIStroke", Root); rootStroke.Color = Color3.fromRGB(74, 222, 128); rootStroke.Thickness = 1.6
 
+local RootScale = Instance.new("UIScale", Root)
+local function FitRootScale()
+	local vp = Camera and Camera.ViewportSize or Vector2.new(1280, 720)
+	local sx = (vp.X - 24) / 500
+	local sy = (vp.Y - 24) / 304
+	RootScale.Scale = math.clamp(math.min(sx, sy, 1), 0.55, 1)
+end
+FitRootScale()
+if Camera then TrackConn(Camera:GetPropertyChangedSignal("ViewportSize"):Connect(FitRootScale)) end
+
 local Top = Instance.new("Frame", Root)
-Top.Size = UDim2.new(1, 0, 0, 38); Top.BackgroundColor3 = Color3.fromRGB(19, 41, 32)
+Top.Size = UDim2.new(1, 0, 0, 38); Top.BackgroundColor3 = Color3.fromRGB(19, 41, 32); Top.ZIndex = 11
 Instance.new("UICorner", Top).CornerRadius = UDim.new(0, 14)
 
 local Title = Instance.new("TextLabel", Top)
 Title.Size = UDim2.new(1, -180, 1, 0); Title.Position = UDim2.new(0, 14, 0, 0); Title.BackgroundTransparency = 1
-Title.Text = "🌿 DEXOFCTB V5 • ULTRA MINT"; Title.TextColor3 = Color3.fromRGB(187, 247, 208); Title.Font = Enum.Font.GothamBold; Title.TextSize = 12; Title.TextXAlignment = Enum.TextXAlignment.Left
+Title.Text = "🌿 DEXOFCTB V5 • ULTRA MINT"; Title.TextColor3 = Color3.fromRGB(187, 247, 208); Title.Font = Enum.Font.GothamBold; Title.TextSize = 12; Title.TextXAlignment = Enum.TextXAlignment.Left; Title.ZIndex = 12
 
 local TelemetryLbl = Instance.new("TextLabel", Top)
 TelemetryLbl.Size = UDim2.new(0, 130, 1, 0); TelemetryLbl.Position = UDim2.new(1, -172, 0, 0); TelemetryLbl.BackgroundTransparency = 1
-TelemetryLbl.Text = "FPS -- | P --"; TelemetryLbl.TextColor3 = Color3.fromRGB(134, 239, 172); TelemetryLbl.Font = Enum.Font.GothamSemibold; TelemetryLbl.TextSize = 10; TelemetryLbl.TextXAlignment = Enum.TextXAlignment.Right
+TelemetryLbl.Text = "FPS -- | P --"; TelemetryLbl.TextColor3 = Color3.fromRGB(134, 239, 172); TelemetryLbl.Font = Enum.Font.GothamSemibold; TelemetryLbl.TextSize = 10; TelemetryLbl.TextXAlignment = Enum.TextXAlignment.Right; TelemetryLbl.ZIndex = 12
 
 local MiniBtn = Instance.new("TextButton", Top)
 MiniBtn.Size = UDim2.new(0, 28, 0, 26); MiniBtn.Position = UDim2.new(1, -36, 0, 6); MiniBtn.BackgroundColor3 = Color3.fromRGB(74, 222, 128)
-MiniBtn.Text = "●"; MiniBtn.TextColor3 = Color3.fromRGB(12, 25, 20); MiniBtn.Font = Enum.Font.GothamBold; MiniBtn.TextSize = 12
+MiniBtn.Text = "●"; MiniBtn.TextColor3 = Color3.fromRGB(12, 25, 20); MiniBtn.Font = Enum.Font.GothamBold; MiniBtn.TextSize = 12; MiniBtn.ZIndex = 12
 Instance.new("UICorner", MiniBtn).CornerRadius = UDim.new(1, 0)
 
+-- Kéo thả menu bằng thanh Top
+do
+	local dragging, dragStart, startPos = false, nil, nil
+	TrackConn(Top.InputBegan:Connect(function(input)
+		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+			dragging = true; dragStart = input.Position; startPos = Root.Position
+		end
+	end))
+	TrackConn(UserInputService.InputChanged:Connect(function(input)
+		if dragging and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
+			local delta = input.Position - dragStart
+			Root.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + delta.X, startPos.Y.Scale, startPos.Y.Offset + delta.Y)
+		end
+	end))
+	TrackConn(UserInputService.InputEnded:Connect(function(input)
+		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+			dragging = false
+		end
+	end))
+end
+
 local Body = Instance.new("Frame", Root)
-Body.Size = UDim2.new(1, 0, 1, -38); Body.Position = UDim2.new(0, 0, 0, 38); Body.BackgroundTransparency = 1
+Body.Size = UDim2.new(1, 0, 1, -38); Body.Position = UDim2.new(0, 0, 0, 38); Body.BackgroundTransparency = 1; Body.ZIndex = 11
 
 local Side = Instance.new("ScrollingFrame", Body)
-Side.Size = UDim2.new(0, 132, 1, -12); Side.Position = UDim2.new(0, 8, 0, 6); Side.BackgroundColor3 = Color3.fromRGB(17, 35, 27); Side.ScrollBarThickness = 3; Side.CanvasSize = UDim2.new(0, 0, 0, 345)
+Side.Size = UDim2.new(0, 132, 1, -12); Side.Position = UDim2.new(0, 8, 0, 6); Side.BackgroundColor3 = Color3.fromRGB(17, 35, 27); Side.ScrollBarThickness = 3; Side.CanvasSize = UDim2.new(0, 0, 0, 345); Side.ZIndex = 12
 Instance.new("UICorner", Side).CornerRadius = UDim.new(0, 10)
 
 local function MakeTabBtn(text, y)
 	local b = Instance.new("TextButton", Side)
 	b.Size = UDim2.new(1, -10, 0, 34); b.Position = UDim2.new(0, 5, 0, y); b.BackgroundColor3 = Color3.fromRGB(28, 58, 45)
-	b.Text = text; b.TextColor3 = Color3.fromRGB(220, 252, 231); b.Font = Enum.Font.GothamBold; b.TextSize = 11; b.TextTruncate = Enum.TextTruncate.AtEnd
+	b.Text = text; b.TextColor3 = Color3.fromRGB(220, 252, 231); b.Font = Enum.Font.GothamBold; b.TextSize = 11; b.TextTruncate = Enum.TextTruncate.AtEnd; b.ZIndex = 13
 	Instance.new("UICorner", b).CornerRadius = UDim.new(0, 8)
 	return b
 end
@@ -759,7 +800,7 @@ local TabSupBtn   = MakeTabBtn("🌿 Hỗ trợ", 272)
 
 local function MakePanel()
 	local p = Instance.new("Frame", Body)
-	p.Size = UDim2.new(1, -156, 1, -12); p.Position = UDim2.new(0, 148, 0, 6); p.BackgroundColor3 = Color3.fromRGB(17, 35, 27); p.Visible = false
+	p.Size = UDim2.new(1, -156, 1, -12); p.Position = UDim2.new(0, 148, 0, 6); p.BackgroundColor3 = Color3.fromRGB(17, 35, 27); p.Visible = false; p.ZIndex = 12
 	Instance.new("UICorner", p).CornerRadius = UDim.new(0, 10)
 	return p
 end
@@ -1081,13 +1122,13 @@ local function UpdateHoldFromX(x)
 	LockedAt = os.clock(); SaveCfg(); RefreshHoldBar()
 end
 TrackConn(HoldTrack.InputBegan:Connect(function(input)
-	if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType.Touch then draggingHold = true; UpdateHoldFromX(input.Position.X) end
+	if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then draggingHold = true; UpdateHoldFromX(input.Position.X) end
 end))
 TrackConn(UserInputService.InputChanged:Connect(function(input)
 	if draggingHold and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType.Touch) then UpdateHoldFromX(input.Position.X) end
 end))
 TrackConn(UserInputService.InputEnded:Connect(function(input)
-	if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType.Touch then draggingHold = false end
+	if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then draggingHold = false end
 end))
 TrackConn(AimRangeBox.FocusLost:Connect(function()
 	local v = tonumber(AimRangeBox.Text)
