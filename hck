@@ -269,7 +269,7 @@ local function SendWebhook(title, desc, color, force)
 			title = title or "🌿 DEXOFCTB",
 			description = desc or "",
 			color = color or 0x4ADE80,
-			footer = { text = "🌿 DEXOFCTB V7 • " .. os.date("%H:%M:%S %d/%m/%Y") }
+			footer = { text = "🌿 DEXOFCTB V8 • " .. os.date("%H:%M:%S %d/%m/%Y") }
 		}}
 	})
 
@@ -316,7 +316,13 @@ local function ReadHopState()
 	return out
 end
 
+local lastHookNotifyAt = 0
 local function NotifyHopResult(status, detail, targetId, playersCount)
+	local now = os.clock()
+	if status == "FAIL" and (now - lastHookNotifyAt) < 12 then
+		return
+	end
+	lastHookNotifyAt = now
 	local isOk = (status == "SUCCESS")
 	local title = isOk and "✅ DEXOFCTB • Hop Thành Công" or "❌ DEXOFCTB • Hop Thất Bại"
 	local color = isOk and 0x4ADE80 or 0xF87171
@@ -529,12 +535,14 @@ local function QueueNext()
 	end)
 end
 
--- ================= HOP SERVER (FIX + NotSameServers.json) =================
+-- ================= HOP SERVER (CHỐNG SPAM + NotSameServers.json) =================
 local AllIDs = {}
 local FailedServers = {}
 local foundAnything = ""
 local actualHour = os.date("!*t").hour
-local hopToken, isHopping = 0, false
+local hopToken, isHopping, hopBusy = 0, false, false
+local hopCooldownUntil = 0
+local hopAttemptsInCycle = 0
 local OldJobId = tostring(game.JobId)
 local StatusLbl
 
@@ -564,6 +572,8 @@ ResetServerListIfNeeded()
 local function StopHop(reason)
 	hopToken += 1
 	isHopping = false
+	hopBusy = false
+	hopAttemptsInCycle = 0
 	queued = false
 	ClearHopState()
 	if StatusLbl then StatusLbl.Text = reason or "⏸️ Đã dừng Hop" end
@@ -640,6 +650,10 @@ local function TPReturner(token)
 
 	for _, item in ipairs(candidates) do
 		if Destroyed or not isHopping or token ~= hopToken then return false end
+		if hopAttemptsInCycle >= 3 then return false end
+
+		hopAttemptsInCycle += 1
+		hopCooldownUntil = os.clock() + 8
 
 		table.insert(AllIDs, item.id)
 		pcall(function() if writefile then writefile(ServerFile, HttpService:JSONEncode(AllIDs)) end end)
@@ -647,21 +661,21 @@ local function TPReturner(token)
 		SaveHopState({ fromJob = OldJobId, targetJob = item.id, time = os.time() })
 
 		if StatusLbl then
-			StatusLbl.Text = ("🚀 Đang hop -> %s (%d/%d)"):format(string.sub(item.id, 1, 8), item.playing, item.maxP)
+			StatusLbl.Text = ("🚀 Hop #%d -> %s (%d/%d)"):format(hopAttemptsInCycle, string.sub(item.id, 1, 8), item.playing, item.maxP)
 		end
 
 		local okHop, errHop = pcall(function()
 			TeleportService:TeleportToPlaceInstance(PlaceID, item.id, LocalPlayer)
 		end)
 		if okHop then
-			task.wait(4.5)
+			task.wait(5)
 			return true
 		else
 			FailedServers[item.id] = true
 			queued = false
 			ClearHopState()
 			NotifyHopResult("FAIL", "Teleport lỗi: " .. tostring(errHop), item.id, item.playing .. "/" .. item.maxP)
-			task.wait(0.8)
+			task.wait(2.5)
 		end
 	end
 	return false
@@ -669,30 +683,47 @@ end
 
 local function ServerHop(token)
 	local emptyRounds = 0
+	hopAttemptsInCycle = 0
 	while not Destroyed and isHopping and token == hopToken do
+		if hopAttemptsInCycle >= 3 then
+			if StatusLbl then StatusLbl.Text = "🛡️ Chống spam: tạm nghỉ 15s..." end
+			task.wait(15)
+			hopAttemptsInCycle = 0
+			foundAnything = ""
+		end
+
 		local moved = TPReturner(token)
 		if not moved then
 			emptyRounds += 1
 			if emptyRounds >= 3 then
 				foundAnything = ""
 				emptyRounds = 0
-				NotifyHopResult("FAIL", "Đã quét hết trang server khả dụng, thử lại...", "SCAN", #Players:GetPlayers())
+				NotifyHopResult("FAIL", "Đã quét hết trang server khả dụng, tạm nghỉ chống spam...", "SCAN", #Players:GetPlayers())
+				task.wait(8)
+			else
+				task.wait(3.5)
 			end
-			task.wait(2.2)
 		else
 			emptyRounds = 0
-			task.wait(2.5)
+			task.wait(4)
 		end
 	end
+	hopBusy = false
 end
 
-local function StartHop()
-	if isHopping or Destroyed then return end
+local function StartHop(forceImmediate)
+	if Destroyed then return end
+	local now = os.clock()
+	if hopBusy or isHopping then return end
+	if not forceImmediate and now < hopCooldownUntil then return end
+
+	hopBusy = true
 	isHopping = true
+	hopCooldownUntil = now + 8
 	hopToken += 1
 	local myToken = hopToken
 	SaveCfg()
-	if StatusLbl then StatusLbl.Text = "🌐 Đang Hop (NotSameServers)..." end
+	if StatusLbl then StatusLbl.Text = "🌐 Kích hoạt Hop (Anti-Spam)..." end
 	table.insert(Threads, task.spawn(function()
 		ServerHop(myToken)
 	end))
@@ -763,7 +794,7 @@ Instance.new("UICorner", Top).CornerRadius = UDim.new(0, 14)
 
 local Title = Instance.new("TextLabel", Top)
 Title.Size = UDim2.new(1, -180, 1, 0); Title.Position = UDim2.new(0, 14, 0, 0); Title.BackgroundTransparency = 1
-Title.Text = "🌿 DEXOFCTB V7 • ULTRA MINT"; Title.TextColor3 = Color3.fromRGB(187, 247, 208); Title.Font = Enum.Font.GothamBold; Title.TextSize = 12; Title.TextXAlignment = Enum.TextXAlignment.Left; Title.ZIndex = 12
+Title.Text = "🌿 DEXOFCTB V8 • ULTRA MINT"; Title.TextColor3 = Color3.fromRGB(187, 247, 208); Title.Font = Enum.Font.GothamBold; Title.TextSize = 12; Title.TextXAlignment = Enum.TextXAlignment.Left; Title.ZIndex = 12
 
 local TelemetryLbl = Instance.new("TextLabel", Top)
 TelemetryLbl.Size = UDim2.new(0, 130, 1, 0); TelemetryLbl.Position = UDim2.new(1, -172, 0, 0); TelemetryLbl.BackgroundTransparency = 1
@@ -809,7 +840,7 @@ local function MakeTabBtn(text, y)
 	return b
 end
 
-local TabHopBtn   = MakeTabBtn("🌐 Hop Fix", 6)
+local TabHopBtn   = MakeTabBtn("🌐 Hop Guard", 6)
 local TabFlyBtn   = MakeTabBtn("🕊️ Bay & Move", 44)
 local TabAimBtn   = MakeTabBtn("🎯 Aim Giữ", 82)
 local TabLagBtn   = MakeTabBtn("⚡ Fix Lag+", 120)
@@ -855,7 +886,7 @@ Instance.new("UICorner", ToggleHop).CornerRadius = UDim.new(0, 7)
 
 local HopNow = Instance.new("TextButton", PanelHop)
 HopNow.Size = UDim2.new(1, -20, 0, 34); HopNow.Position = UDim2.new(0, 10, 0, 50); HopNow.BackgroundColor3 = Color3.fromRGB(34, 150, 96)
-HopNow.Text = "🌐 SERVER HOP (FIX)"; HopNow.TextColor3 = Color3.fromRGB(255, 255, 255); HopNow.Font = Enum.Font.GothamBold; HopNow.TextSize = 11
+HopNow.Text = "🌐 HOP NGAY (ANTI-SPAM)"; HopNow.TextColor3 = Color3.fromRGB(255, 255, 255); HopNow.Font = Enum.Font.GothamBold; HopNow.TextSize = 11
 Instance.new("UICorner", HopNow).CornerRadius = UDim.new(0, 8)
 
 local CopyJobBtn = Instance.new("TextButton", PanelHop)
@@ -876,7 +907,7 @@ StatusLbl = Instance.new("TextLabel", PanelHop)
 StatusLbl.Size = UDim2.new(1, -20, 0, 56); StatusLbl.Position = UDim2.new(0, 10, 0, 162); StatusLbl.BackgroundTransparency = 1
 StatusLbl.TextWrapped = true; StatusLbl.TextColor3 = Color3.fromRGB(187, 247, 208); StatusLbl.Font = Enum.Font.GothamSemibold; StatusLbl.TextSize = 11; StatusLbl.TextXAlignment = Enum.TextXAlignment.Left
 
--- Tab Bay & Move (Thêm danh sách chọn người chơi + nút Làm mới)
+-- Tab Bay & Move
 local FlyTargetBox = Instance.new("TextBox", PanelFly)
 FlyTargetBox.Size = UDim2.new(0.70, -12, 0, 30); FlyTargetBox.Position = UDim2.new(0, 10, 0, 8); FlyTargetBox.BackgroundColor3 = Color3.fromRGB(26, 52, 40)
 FlyTargetBox.Text = (Settings.FlyTargetName == "__NEAREST__" and "" or Settings.FlyTargetName)
@@ -1175,7 +1206,7 @@ TrackConn(ToggleHop.MouseButton1Click:Connect(function()
 	SaveCfg(); RefreshUI()
 end))
 TrackConn(HopNow.MouseButton1Click:Connect(function()
-	if isHopping then StopHop("⏸️ Đã hủy Hop") else StartHop() end
+	if isHopping then StopHop("⏸️ Đã hủy Hop") else StartHop(true) end
 end))
 TrackConn(CopyJobBtn.MouseButton1Click:Connect(function()
 	CopyText(tostring(game.JobId))
@@ -1263,7 +1294,7 @@ TrackConn(ChatApiBox.FocusLost:Connect(function() Settings.ChatEndpoint = string
 TrackConn(HookToggle.MouseButton1Click:Connect(function() Settings.WebhookURL = NormalizeWebhook(HookBox.Text); Settings.WebhookEnabled = not Settings.WebhookEnabled; SaveCfg(); RefreshUI() end))
 TrackConn(HookTest.MouseButton1Click:Connect(function()
 	Settings.WebhookURL = NormalizeWebhook(HookBox.Text); HookBox.Text = Settings.WebhookURL; Settings.WebhookEnabled = true; SaveCfg(); RefreshUI()
-	table.insert(Threads, task.spawn(function() SendWebhook("🌿 DEXOFCTB V7 • Test", "Webhook sẵn sàng báo cả Hop thành công & thất bại.", 0x4ADE80, true) end))
+	table.insert(Threads, task.spawn(function() SendWebhook("🌿 DEXOFCTB V8 • Test", "Webhook sẵn sàng báo cả Hop thành công & thất bại.", 0x4ADE80, true) end))
 end))
 
 TrackConn(ChatSend.MouseButton1Click:Connect(function()
@@ -1302,11 +1333,13 @@ TrackConn(CircleToggle.MouseButton1Click:Connect(function() CircleToggle.Visible
 
 TrackConn(TeleportService.TeleportInitFailed:Connect(function(_, errMsg)
 	queued = false
+	hopBusy = false
+	hopCooldownUntil = os.clock() + 6
 	local st = ReadHopState()
 	if st and st.targetJob then FailedServers[tostring(st.targetJob)] = true end
 	ClearHopState()
 	NotifyHopResult("FAIL", "TeleportInitFailed: " .. tostring(errMsg or "Không rõ"), st and st.targetJob or "N/A", #Players:GetPlayers())
-	if StatusLbl then StatusLbl.Text = "⚠️ Hop thất bại, tự đổi server khác..." end
+	if StatusLbl then StatusLbl.Text = "⚠️ Hop thất bại, chống spam & đổi server..." end
 end))
 
 TrackConn(Players.PlayerAdded:Connect(function() if not Destroyed then RefreshPlayerList() end end))
@@ -1330,10 +1363,15 @@ table.insert(Threads, task.spawn(function()
 		pcall(function() ping = math.floor(Stats.Network.ServerStatsItem["Data Ping"]:GetValue()) end)
 		TelemetryLbl.Text = string.format("FPS %d | %dms", math.clamp(fps, 1, 240), ping)
 
-		if Settings.Enabled and not isHopping then
+		if Settings.Enabled and not isHopping and not hopBusy then
 			remain -= 1
-			StatusLbl.Text = "⏳ Còn lại: " .. Fmt(remain)
-			if remain <= 0 then remain = Settings.Minutes * 60; StartHop() end
+			if remain <= 0 then
+				remain = Settings.Minutes * 60
+				StatusLbl.Text = "⚡ Hết giờ! Kích hoạt Hop ngay..."
+				StartHop(true)
+			else
+				StatusLbl.Text = "⏳ Còn lại: " .. Fmt(remain)
+			end
 		end
 	end
 end))
