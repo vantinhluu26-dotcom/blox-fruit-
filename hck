@@ -2,6 +2,7 @@ local HttpService = game:GetService("HttpService")
 local TeleportService = game:GetService("TeleportService")
 local Players = game:GetService("Players")
 local CoreGui = game:GetService("CoreGui")
+local GuiService = game:GetService("GuiService")
 local Lighting = game:GetService("Lighting")
 local Workspace = game:GetService("Workspace")
 local TweenService = game:GetService("TweenService")
@@ -96,6 +97,7 @@ local Settings = {
 	AutoReRun = true,
 	AutoUpdate = true,
 	AntiAFK = true,
+	SafeSlot = true, -- tránh server sát maxPlayers dễ dính 773
 	LowFPS = false,
 	LagPercent = 50,
 	EspEnabled = true,
@@ -157,6 +159,7 @@ local function LoadCfg()
 			if type(d.AutoReRun) == "boolean" then Settings.AutoReRun = d.AutoReRun end
 			if type(d.AutoUpdate) == "boolean" then Settings.AutoUpdate = d.AutoUpdate end
 			if type(d.AntiAFK) == "boolean" then Settings.AntiAFK = d.AntiAFK end
+			if type(d.SafeSlot) == "boolean" then Settings.SafeSlot = d.SafeSlot end
 			if type(d.LowFPS) == "boolean" then Settings.LowFPS = d.LowFPS end
 			if type(d.LagPercent) == "number" then Settings.LagPercent = math.clamp(d.LagPercent, 0, 100) end
 			if type(d.EspEnabled) == "boolean" then Settings.EspEnabled = d.EspEnabled end
@@ -269,7 +272,7 @@ local function SendWebhook(title, desc, color, force)
 			title = title or "🌿 DEXOFCTB",
 			description = desc or "",
 			color = color or 0x4ADE80,
-			footer = { text = "🌿 DEXOFCTB V8 • " .. os.date("%H:%M:%S %d/%m/%Y") }
+			footer = { text = "🌿 DEXOFCTB V9 • " .. os.date("%H:%M:%S %d/%m/%Y") }
 		}}
 	})
 
@@ -317,12 +320,15 @@ local function ReadHopState()
 end
 
 local lastHookNotifyAt = 0
+local lastHookDetail = ""
 local function NotifyHopResult(status, detail, targetId, playersCount)
 	local now = os.clock()
-	if status == "FAIL" and (now - lastHookNotifyAt) < 12 then
+	local key = tostring(status) .. "|" .. tostring(detail)
+	if status == "FAIL" and key == lastHookDetail and (now - lastHookNotifyAt) < 20 then
 		return
 	end
 	lastHookNotifyAt = now
+	lastHookDetail = key
 	local isOk = (status == "SUCCESS")
 	local title = isOk and "✅ DEXOFCTB • Hop Thành Công" or "❌ DEXOFCTB • Hop Thất Bại"
 	local color = isOk and 0x4ADE80 or 0xF87171
@@ -535,14 +541,15 @@ local function QueueNext()
 	end)
 end
 
--- ================= HOP SERVER (CHỐNG SPAM + NotSameServers.json) =================
+-- ================= HOP SERVER (FIX 773 + ANTI-SPAM + NotSameServers.json) =================
 local AllIDs = {}
-local FailedServers = {}
+local FailedServers = {} -- [id] = expireClock
 local foundAnything = ""
 local actualHour = os.date("!*t").hour
 local hopToken, isHopping, hopBusy = 0, false, false
 local hopCooldownUntil = 0
 local hopAttemptsInCycle = 0
+local error773Count = 0
 local OldJobId = tostring(game.JobId)
 local StatusLbl
 
@@ -569,11 +576,27 @@ if not loadedServers or type(AllIDs) ~= "table" then
 end
 ResetServerListIfNeeded()
 
+local function BlacklistServer(id, sec)
+	if not id or id == "" then return end
+	FailedServers[tostring(id)] = os.clock() + (sec or 600)
+end
+
+local function IsServerBlacklisted(id)
+	local exp = FailedServers[tostring(id)]
+	if not exp then return false end
+	if os.clock() >= exp then
+		FailedServers[tostring(id)] = nil
+		return false
+	end
+	return true
+end
+
 local function StopHop(reason)
 	hopToken += 1
 	isHopping = false
 	hopBusy = false
 	hopAttemptsInCycle = 0
+	error773Count = 0
 	queued = false
 	ClearHopState()
 	if StatusLbl then StatusLbl.Text = reason or "⏸️ Đã dừng Hop" end
@@ -605,7 +628,7 @@ local function FetchServerPage(cursor)
 end
 
 local function IsServerVisited(id)
-	if id == OldJobId or FailedServers[id] then return true end
+	if id == OldJobId or IsServerBlacklisted(id) then return true end
 	for i = 2, #AllIDs do
 		if tostring(AllIDs[i]) == id then return true end
 	end
@@ -634,7 +657,8 @@ local function TPReturner(token)
 		local id = tostring(v.id or "")
 		local playing = tonumber(v.playing) or 0
 		local maxP = tonumber(v.maxPlayers) or 0
-		if id ~= "" and maxP > 0 and playing < maxP and not IsServerVisited(id) then
+		local slotOk = Settings.SafeSlot and (playing <= math.max(1, maxP - 2)) or (playing < maxP)
+		if id ~= "" and maxP > 0 and slotOk and not IsServerVisited(id) then
 			table.insert(candidates, { id = id, playing = playing, maxP = maxP })
 		end
 	end
@@ -650,13 +674,11 @@ local function TPReturner(token)
 
 	for _, item in ipairs(candidates) do
 		if Destroyed or not isHopping or token ~= hopToken then return false end
-		if hopAttemptsInCycle >= 3 then return false end
+		if hopAttemptsInCycle >= 4 then return false end
 
 		hopAttemptsInCycle += 1
-		hopCooldownUntil = os.clock() + 8
+		hopCooldownUntil = os.clock() + 6
 
-		table.insert(AllIDs, item.id)
-		pcall(function() if writefile then writefile(ServerFile, HttpService:JSONEncode(AllIDs)) end end)
 		QueueNext()
 		SaveHopState({ fromJob = OldJobId, targetJob = item.id, time = os.time() })
 
@@ -668,14 +690,14 @@ local function TPReturner(token)
 			TeleportService:TeleportToPlaceInstance(PlaceID, item.id, LocalPlayer)
 		end)
 		if okHop then
-			task.wait(5)
+			task.wait(4.5)
 			return true
 		else
-			FailedServers[item.id] = true
+			BlacklistServer(item.id, 900)
 			queued = false
 			ClearHopState()
 			NotifyHopResult("FAIL", "Teleport lỗi: " .. tostring(errHop), item.id, item.playing .. "/" .. item.maxP)
-			task.wait(2.5)
+			task.wait(1.5)
 		end
 	end
 	return false
@@ -685,9 +707,9 @@ local function ServerHop(token)
 	local emptyRounds = 0
 	hopAttemptsInCycle = 0
 	while not Destroyed and isHopping and token == hopToken do
-		if hopAttemptsInCycle >= 3 then
-			if StatusLbl then StatusLbl.Text = "🛡️ Chống spam: tạm nghỉ 15s..." end
-			task.wait(15)
+		if hopAttemptsInCycle >= 4 then
+			if StatusLbl then StatusLbl.Text = "🛡️ Chống spam: tạm nghỉ 10s..." end
+			task.wait(10)
 			hopAttemptsInCycle = 0
 			foundAnything = ""
 		end
@@ -695,17 +717,17 @@ local function ServerHop(token)
 		local moved = TPReturner(token)
 		if not moved then
 			emptyRounds += 1
-			if emptyRounds >= 3 then
+			if emptyRounds >= 2 then
 				foundAnything = ""
 				emptyRounds = 0
-				NotifyHopResult("FAIL", "Đã quét hết trang server khả dụng, tạm nghỉ chống spam...", "SCAN", #Players:GetPlayers())
-				task.wait(8)
+				NotifyHopResult("FAIL", "Hết trang server an toàn, đổi vòng quét...", "SCAN", #Players:GetPlayers())
+				task.wait(5)
 			else
-				task.wait(3.5)
+				task.wait(2.5)
 			end
 		else
 			emptyRounds = 0
-			task.wait(4)
+			task.wait(3)
 		end
 	end
 	hopBusy = false
@@ -719,17 +741,17 @@ local function StartHop(forceImmediate)
 
 	hopBusy = true
 	isHopping = true
-	hopCooldownUntil = now + 8
+	hopCooldownUntil = now + 6
 	hopToken += 1
 	local myToken = hopToken
 	SaveCfg()
-	if StatusLbl then StatusLbl.Text = "🌐 Kích hoạt Hop (Anti-Spam)..." end
+	if StatusLbl then StatusLbl.Text = "🌐 Kích hoạt Hop (Fix 773)..." end
 	table.insert(Threads, task.spawn(function()
 		ServerHop(myToken)
 	end))
 end
 
--- ================= GIAO DIỆN NÂNG CẤP (FIX HIỂN THỊ + KÉO THẢ) =================
+-- ================= GIAO DIỆN NÂNG CẤP =================
 local ParentGui = SafeGuiParent()
 for _, c in ipairs(ParentGui:GetChildren()) do
 	if c:GetAttribute("DEXOFCTB_UI") == true then pcall(function() c:Destroy() end) end
@@ -794,7 +816,7 @@ Instance.new("UICorner", Top).CornerRadius = UDim.new(0, 14)
 
 local Title = Instance.new("TextLabel", Top)
 Title.Size = UDim2.new(1, -180, 1, 0); Title.Position = UDim2.new(0, 14, 0, 0); Title.BackgroundTransparency = 1
-Title.Text = "🌿 DEXOFCTB V8 • ULTRA MINT"; Title.TextColor3 = Color3.fromRGB(187, 247, 208); Title.Font = Enum.Font.GothamBold; Title.TextSize = 12; Title.TextXAlignment = Enum.TextXAlignment.Left; Title.ZIndex = 12
+Title.Text = "🌿 DEXOFCTB V9 • FIX 773"; Title.TextColor3 = Color3.fromRGB(187, 247, 208); Title.Font = Enum.Font.GothamBold; Title.TextSize = 12; Title.TextXAlignment = Enum.TextXAlignment.Left; Title.ZIndex = 12
 
 local TelemetryLbl = Instance.new("TextLabel", Top)
 TelemetryLbl.Size = UDim2.new(0, 130, 1, 0); TelemetryLbl.Position = UDim2.new(1, -172, 0, 0); TelemetryLbl.BackgroundTransparency = 1
@@ -808,18 +830,18 @@ Instance.new("UICorner", MiniBtn).CornerRadius = UDim.new(1, 0)
 do
 	local dragging, dragStart, startPos = false, nil, nil
 	TrackConn(Top.InputBegan:Connect(function(input)
-		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType.Touch then
 			dragging = true; dragStart = input.Position; startPos = Root.Position
 		end
 	end))
 	TrackConn(UserInputService.InputChanged:Connect(function(input)
-		if dragging and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
+		if dragging and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType.Touch) then
 			local delta = input.Position - dragStart
 			Root.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + delta.X, startPos.Y.Scale, startPos.Y.Offset + delta.Y)
 		end
 	end))
 	TrackConn(UserInputService.InputEnded:Connect(function(input)
-		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType.Touch then
 			dragging = false
 		end
 	end))
@@ -886,7 +908,7 @@ Instance.new("UICorner", ToggleHop).CornerRadius = UDim.new(0, 7)
 
 local HopNow = Instance.new("TextButton", PanelHop)
 HopNow.Size = UDim2.new(1, -20, 0, 34); HopNow.Position = UDim2.new(0, 10, 0, 50); HopNow.BackgroundColor3 = Color3.fromRGB(34, 150, 96)
-HopNow.Text = "🌐 HOP NGAY (ANTI-SPAM)"; HopNow.TextColor3 = Color3.fromRGB(255, 255, 255); HopNow.Font = Enum.Font.GothamBold; HopNow.TextSize = 11
+HopNow.Text = "🌐 HOP NGAY (FIX 773)"; HopNow.TextColor3 = Color3.fromRGB(255, 255, 255); HopNow.Font = Enum.Font.GothamBold; HopNow.TextSize = 11
 Instance.new("UICorner", HopNow).CornerRadius = UDim.new(0, 8)
 
 local CopyJobBtn = Instance.new("TextButton", PanelHop)
@@ -899,8 +921,12 @@ ClearHopCacheBtn.Size = UDim2.new(0.48, -12, 0, 30); ClearHopCacheBtn.Position =
 ClearHopCacheBtn.Text = "🗑️ XÓA CACHE HOP"; ClearHopCacheBtn.TextColor3 = Color3.fromRGB(220, 252, 231); ClearHopCacheBtn.Font = Enum.Font.GothamBold; ClearHopCacheBtn.TextSize = 10
 Instance.new("UICorner", ClearHopCacheBtn).CornerRadius = UDim.new(0, 7)
 
+local SafeSlotBtn = Instance.new("TextButton", PanelHop)
+SafeSlotBtn.Size = UDim2.new(0.48, -12, 0, 28); SafeSlotBtn.Position = UDim2.new(0, 10, 0, 128); SafeSlotBtn.Font = Enum.Font.GothamBold; SafeSlotBtn.TextSize = 9
+Instance.new("UICorner", SafeSlotBtn).CornerRadius = UDim.new(0, 7)
+
 local AntiAfkBtn = Instance.new("TextButton", PanelHop)
-AntiAfkBtn.Size = UDim2.new(1, -20, 0, 28); AntiAfkBtn.Position = UDim2.new(0, 10, 0, 128); AntiAfkBtn.Font = Enum.Font.GothamBold; AntiAfkBtn.TextSize = 10
+AntiAfkBtn.Size = UDim2.new(0.48, -12, 0, 28); AntiAfkBtn.Position = UDim2.new(0.52, 2, 0, 128); AntiAfkBtn.Font = Enum.Font.GothamBold; AntiAfkBtn.TextSize = 9
 Instance.new("UICorner", AntiAfkBtn).CornerRadius = UDim.new(0, 7)
 
 StatusLbl = Instance.new("TextLabel", PanelHop)
@@ -1026,7 +1052,7 @@ Instance.new("UICorner", HookTest).CornerRadius = UDim.new(0, 7)
 HookTip = Instance.new("TextLabel", PanelHook)
 HookTip.Size = UDim2.new(1, -20, 0, 56); HookTip.Position = UDim2.new(0, 10, 0, 126); HookTip.BackgroundTransparency = 1
 HookTip.TextWrapped = true; HookTip.TextXAlignment = Enum.TextXAlignment.Left; HookTip.TextColor3 = Color3.fromRGB(187, 247, 208); HookTip.Font = Enum.Font.GothamSemibold; HookTip.TextSize = 10
-HookTip.Text = "Tự gửi cả Hop thành công lẫn thất bại."
+HookTip.Text = "Tự gửi cả Hop thành công lẫn thất bại (773)."
 
 -- Tab Admin
 local AdminTargetBox = Instance.new("TextBox", PanelAdmin)
@@ -1163,7 +1189,11 @@ local function RefreshUI()
 		StatusLbl.Text = Settings.Enabled and ("⏳ Còn lại: " .. Fmt(remain)) or ("⏸️ Tạm dừng (" .. Fmt(Settings.Minutes * 60) .. ")")
 	end
 
-	AntiAfkBtn.Text = Settings.AntiAFK and "🛡️ AFK: BẬT" or "🛡️ AFK: TẮT"
+	SafeSlotBtn.Text = Settings.SafeSlot and "🛡️ SLOT: AN TOÀN" or "⚡ SLOT: MỌI SERVER"
+	SafeSlotBtn.BackgroundColor3 = Settings.SafeSlot and Color3.fromRGB(74, 222, 128) or Color3.fromRGB(28, 58, 45)
+	SafeSlotBtn.TextColor3 = Settings.SafeSlot and Color3.fromRGB(12, 25, 20) or Color3.fromRGB(220, 252, 231)
+
+	AntiAfkBtn.Text = Settings.AntiAFK and "💤 AFK: BẬT" or "💤 AFK: TẮT"
 	AntiAfkBtn.BackgroundColor3 = Settings.AntiAFK and Color3.fromRGB(74, 222, 128) or Color3.fromRGB(28, 58, 45)
 	AntiAfkBtn.TextColor3 = Settings.AntiAFK and Color3.fromRGB(12, 25, 20) or Color3.fromRGB(220, 252, 231)
 
@@ -1223,6 +1253,9 @@ TrackConn(ClearHopCacheBtn.MouseButton1Click:Connect(function()
 	end)
 	ShowBanner("Đã xóa cache Hop!")
 end))
+TrackConn(SafeSlotBtn.MouseButton1Click:Connect(function()
+	Settings.SafeSlot = not Settings.SafeSlot; SaveCfg(); RefreshUI()
+end))
 TrackConn(AntiAfkBtn.MouseButton1Click:Connect(function()
 	Settings.AntiAFK = not Settings.AntiAFK; SaveCfg(); RefreshUI()
 end))
@@ -1257,7 +1290,7 @@ local function UpdateHoldFromX(x)
 	LockedAt = os.clock(); SaveCfg(); RefreshHoldBar()
 end
 TrackConn(HoldTrack.InputBegan:Connect(function(input)
-	if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then draggingHold = true; UpdateHoldFromX(input.Position.X) end
+	if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType.Touch then draggingHold = true; UpdateHoldFromX(input.Position.X) end
 end))
 TrackConn(UserInputService.InputChanged:Connect(function(input)
 	if draggingHold and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType.Touch) then UpdateHoldFromX(input.Position.X) end
@@ -1294,7 +1327,7 @@ TrackConn(ChatApiBox.FocusLost:Connect(function() Settings.ChatEndpoint = string
 TrackConn(HookToggle.MouseButton1Click:Connect(function() Settings.WebhookURL = NormalizeWebhook(HookBox.Text); Settings.WebhookEnabled = not Settings.WebhookEnabled; SaveCfg(); RefreshUI() end))
 TrackConn(HookTest.MouseButton1Click:Connect(function()
 	Settings.WebhookURL = NormalizeWebhook(HookBox.Text); HookBox.Text = Settings.WebhookURL; Settings.WebhookEnabled = true; SaveCfg(); RefreshUI()
-	table.insert(Threads, task.spawn(function() SendWebhook("🌿 DEXOFCTB V8 • Test", "Webhook sẵn sàng báo cả Hop thành công & thất bại.", 0x4ADE80, true) end))
+	table.insert(Threads, task.spawn(function() SendWebhook("🌿 DEXOFCTB V9 • Test", "Webhook sẵn sàng báo cả Hop thành công & thất bại (773).", 0x4ADE80, true) end))
 end))
 
 TrackConn(ChatSend.MouseButton1Click:Connect(function()
@@ -1331,16 +1364,42 @@ end))
 TrackConn(MiniBtn.MouseButton1Click:Connect(function() Root.Visible = false; CircleToggle.Visible = true end))
 TrackConn(CircleToggle.MouseButton1Click:Connect(function() CircleToggle.Visible = false; Root.Position = UDim2.new(0.5, -250, 0.5, -152); Root.Visible = true end))
 
-TrackConn(TeleportService.TeleportInitFailed:Connect(function(_, errMsg)
+local function HandleTeleportFailure(reasonText)
 	queued = false
 	hopBusy = false
-	hopCooldownUntil = os.clock() + 6
 	local st = ReadHopState()
-	if st and st.targetJob then FailedServers[tostring(st.targetJob)] = true end
+	local targetJob = st and tostring(st.targetJob or "") or ""
+	if targetJob ~= "" then
+		BlacklistServer(targetJob, 1800)
+	end
 	ClearHopState()
-	NotifyHopResult("FAIL", "TeleportInitFailed: " .. tostring(errMsg or "Không rõ"), st and st.targetJob or "N/A", #Players:GetPlayers())
-	if StatusLbl then StatusLbl.Text = "⚠️ Hop thất bại, chống spam & đổi server..." end
+
+	local is773 = string.find(tostring(reasonText), "773") ~= nil
+	if is773 then
+		error773Count += 1
+		foundAnything = ""
+		hopCooldownUntil = os.clock() + math.min(20, 4 + error773Count * 3)
+	else
+		hopCooldownUntil = os.clock() + 5
+	end
+
+	NotifyHopResult("FAIL", tostring(reasonText), targetJob ~= "" and targetJob or "N/A", #Players:GetPlayers())
+	if StatusLbl then
+		StatusLbl.Text = is773 and ("🚫 Lỗi 773 (lần " .. error773Count .. "), đổi server...") or "⚠️ Hop thất bại, tự đổi server..."
+	end
+end
+
+TrackConn(TeleportService.TeleportInitFailed:Connect(function(_, errMsg, code)
+	HandleTeleportFailure(("TeleportInitFailed (%s): %s"):format(tostring(code or ""), tostring(errMsg or "Không rõ")))
 end))
+
+pcall(function()
+	TrackConn(GuiService.ErrorMessageChanged:Connect(function(msg)
+		if type(msg) == "string" and (string.find(msg, "773") or string.find(string.lower(msg), "restricted")) then
+			HandleTeleportFailure("Mã lỗi 773: " .. msg)
+		end
+	end))
+end)
 
 TrackConn(Players.PlayerAdded:Connect(function() if not Destroyed then RefreshPlayerList() end end))
 TrackConn(Players.PlayerRemoving:Connect(function() if not Destroyed then RefreshPlayerList() end end))
