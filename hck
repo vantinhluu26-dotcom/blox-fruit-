@@ -6,6 +6,7 @@ local Lighting = game:GetService("Lighting")
 local Workspace = game:GetService("Workspace")
 local TweenService = game:GetService("TweenService")
 local RunService = game:GetService("RunService")
+local UserInputService = game:GetService("UserInputService")
 
 local LocalPlayer = Players.LocalPlayer
 local Camera = Workspace.CurrentCamera
@@ -14,6 +15,7 @@ local PlaceID = game.PlaceId
 local ConfigFile = "dexofctb_config.json"
 local ServerFile = "dexofctb_servers.json"
 local AdminsFile = "dexofctb_admins.json"
+local ChatFile = "dexofctb_chat.json"
 local ScriptFile = "dexofctb.lua"
 local ScriptURL = "https://raw.githubusercontent.com/vantinhluu26-dotcom/blox-fruit-/refs/heads/main/hck"
 
@@ -41,13 +43,23 @@ local function CopyText(txt)
 	return false
 end
 
+local function GetRequester()
+	return (syn and syn.request)
+		or (http and http.request)
+		or http_request
+		or fluxus_request
+		or request
+end
+
 local function HttpReq(opts)
-	local req = (syn and syn.request) or (http and http.request) or http_request or request
+	local req = GetRequester()
 	if req then
 		local ok, res = pcall(req, opts)
-		if ok and res then return res end
+		if ok and type(res) == "table" then
+			return true, res
+		end
 	end
-	return nil
+	return false, nil
 end
 
 local GuardKey = "__DEXOFCTB_GUARD_" .. tostring(PlaceID)
@@ -76,8 +88,8 @@ local Settings = {
 	LagPercent = 50,
 	EspEnabled = true,
 	AimEnabled = false,
-	AimRange = 250,
-	AimSmooth = 0.22,
+	AimRange = 300,
+	AimHoldSec = 2.0,
 	WebhookEnabled = false,
 	WebhookURL = "",
 	ChatEndpoint = "",
@@ -119,8 +131,7 @@ local function SaveAdmins()
 end
 
 local function IsAdmin(name)
-	name = string.lower(tostring(name or ""))
-	return Admins[name] == true
+	return Admins[string.lower(tostring(name or ""))] == true
 end
 
 local function LoadCfg()
@@ -136,6 +147,7 @@ local function LoadCfg()
 			if type(d.EspEnabled) == "boolean" then Settings.EspEnabled = d.EspEnabled end
 			if type(d.AimEnabled) == "boolean" then Settings.AimEnabled = d.AimEnabled end
 			if type(d.AimRange) == "number" then Settings.AimRange = math.clamp(d.AimRange, 30, 1500) end
+			if type(d.AimHoldSec) == "number" then Settings.AimHoldSec = math.clamp(d.AimHoldSec, 0.2, 10) end
 			if type(d.WebhookEnabled) == "boolean" then Settings.WebhookEnabled = d.WebhookEnabled end
 			if type(d.WebhookURL) == "string" then Settings.WebhookURL = d.WebhookURL end
 			if type(d.ChatEndpoint) == "string" then Settings.ChatEndpoint = d.ChatEndpoint end
@@ -154,7 +166,53 @@ end
 LoadAdmins()
 LoadCfg()
 
--- ================= UPDATE SCRIPT & ANTI-BAN LITE =================
+-- ================= LỊCH SỬ CHAT BỀN VỮNG =================
+local ChatHistory = {}
+local ChatSeen = {}
+
+local function ChatKey(entry)
+	return tostring(entry.time or "") .. "|" .. tostring(entry.user or "") .. "|" .. tostring(entry.message or "")
+end
+
+local function SaveChatHistory()
+	pcall(function()
+		if writefile then
+			writefile(ChatFile, HttpService:JSONEncode(ChatHistory))
+		end
+	end)
+end
+
+local function LoadChatHistory()
+	pcall(function()
+		if isfile and readfile and isfile(ChatFile) then
+			local list = HttpService:JSONDecode(readfile(ChatFile))
+			if type(list) == "table" then
+				for _, item in ipairs(list) do
+					if type(item) == "table" and item.message then
+						local k = ChatKey(item)
+						if not ChatSeen[k] then
+							ChatSeen[k] = true
+							table.insert(ChatHistory, {
+								user = tostring(item.user or "User"),
+								message = tostring(item.message),
+								time = tonumber(item.time) or os.time(),
+								clock = tostring(item.clock or os.date("%H:%M"))
+							})
+						end
+					end
+				end
+				while #ChatHistory > 100 do
+					local rem = table.remove(ChatHistory, 1)
+					ChatSeen[ChatKey(rem)] = nil
+				end
+			end
+		end
+	end)
+end
+
+LoadChatHistory()
+
+-- ================= UPDATE SCRIPT =================
 local function AutoUpdateScript(force)
 	if (not Settings.AutoUpdate and not force) or ScriptURL == "" then return false end
 	local ok, remote = pcall(function()
@@ -174,13 +232,26 @@ end
 
 table.insert(Threads, task.spawn(function() AutoUpdateScript(false) end))
 
--- ================= WEBHOOK =================
-local function SendWebhook(title, desc, color)
-	if not Settings.WebhookEnabled then return end
-	local url = Settings.WebhookURL
-	if type(url) ~= "string" or not string.match(url, "^https?://") then return end
+-- ================= FIX WEBHOOK =================
+local HookTip
+
+local function NormalizeWebhook(raw)
+	local u = string.match(tostring(raw or ""), "^%s*(.-)%s*$")
+	if u == "" then return "" end
+	u = string.gsub(u, "https://discordapp%.com/api/webhooks/", "https://discord.com/api/webhooks/")
+	return u
+end
+
+local function SendWebhook(title, desc, color, force)
+	if not Settings.WebhookEnabled and not force then return false, "Webhook đang tắt" end
+	local url = NormalizeWebhook(Settings.WebhookURL)
+	if not string.match(url, "^https://discord%.com/api/webhooks/.+") and not string.match(url, "^https?://.+") then
+		if HookTip then HookTip.Text = "⚠️ URL webhook không hợp lệ" end
+		return false, "URL không hợp lệ"
+	end
 
 	local payload = HttpService:JSONEncode({
+		username = "DEXOFCTB",
 		embeds = {{
 			title = title or "🌿 DEXOFCTB",
 			description = desc or "",
@@ -189,17 +260,34 @@ local function SendWebhook(title, desc, color)
 		}}
 	})
 
-	pcall(function()
-		local res = HttpReq({
-			Url = url,
-			Method = "POST",
-			Headers = { ["Content-Type"] = "application/json" },
-			Body = payload
-		})
-		if not res and HttpService.PostAsync then
-			HttpService:PostAsync(url, payload, Enum.HttpContentType.ApplicationJson)
+	local ok, res = HttpReq({
+		Url = url,
+		Method = "POST",
+		Headers = { ["Content-Type"] = "application/json" },
+		Body = payload
+	})
+
+	if ok and res then
+		local code = tonumber(res.StatusCode or res.status or 0) or 0
+		if code == 200 or code == 204 or code == 0 then
+			if HookTip then HookTip.Text = "✅ Webhook gửi thành công" end
+			return true, "OK"
+		else
+			if HookTip then HookTip.Text = ("⚠️ HTTP %d"):format(code) end
+			return false, "HTTP " .. tostring(code)
 		end
+	end
+
+	local okPost = pcall(function()
+		HttpService:PostAsync(url, payload, Enum.HttpContentType.ApplicationJson)
 	end)
+	if okPost then
+		if HookTip then HookTip.Text = "✅ Gửi qua HttpService" end
+		return true, "OK"
+	end
+
+	if HookTip then HookTip.Text = "❌ Executor chặn request" end
+	return false, "Blocked"
 end
 
 -- ================= FIX LAG MẠNH THEO % =================
@@ -209,11 +297,9 @@ local function ApplyLagPercent(pct)
 	pcall(function()
 		local fps = math.clamp(math.floor(120 - (pct / 100) * 100), 15, 120)
 		if setfpscap then setfpscap(fps) end
-
 		pcall(function()
 			settings().Rendering.QualityLevel = (pct >= 60) and Enum.QualityLevel.Level01 or Enum.QualityLevel.Level04
 		end)
-
 		if pct >= 15 then Lighting.GlobalShadows = false end
 		if pct >= 30 then
 			Lighting.FogEnd = 1e9
@@ -223,15 +309,10 @@ local function ApplyLagPercent(pct)
 				if v:IsA("PostEffect") or v:IsA("Atmosphere") then v.Enabled = false end
 			end
 		end
-
 		if pct >= 50 and Workspace:FindFirstChildOfClass("Terrain") then
 			local ter = Workspace:FindFirstChildOfClass("Terrain")
-			ter.WaterWaveSize = 0
-			ter.WaterWaveSpeed = 0
-			ter.WaterReflectance = 0
-			ter.WaterTransparency = 1
+			ter.WaterWaveSize = 0; ter.WaterWaveSpeed = 0; ter.WaterReflectance = 0; ter.WaterTransparency = 1
 		end
-
 		local desc = Workspace:GetDescendants()
 		local maxScan = math.min(#desc, math.floor((pct / 100) * 9000))
 		for i = 1, maxScan do
@@ -243,8 +324,7 @@ local function ApplyLagPercent(pct)
 			elseif pct >= 55 and (obj:IsA("Decal") or obj:IsA("Texture")) then
 				obj.Transparency = 1
 			elseif pct >= 70 and obj:IsA("BasePart") then
-				obj.Material = Enum.Material.SmoothPlastic
-				obj.Reflectance = 0
+				obj.Material = Enum.Material.SmoothPlastic; obj.Reflectance = 0
 				if pct >= 90 and obj.CastShadow ~= nil then obj.CastShadow = false end
 			elseif pct >= 80 and obj:IsA("Accessory") then
 				obj:Destroy()
@@ -257,36 +337,58 @@ if Settings.LowFPS then
 	table.insert(Threads, task.spawn(function() ApplyLagPercent(Settings.LagPercent) end))
 end
 
--- ================= AIM CHIÊU TỰ ĐỘNG (NGƯỜI GẦN NHẤT) =================
-local function GetNearestPlayerRoot(maxDist)
-	local myChar = LocalPlayer.Character
-	local myRoot = myChar and myChar:FindFirstChild("HumanoidRootPart")
-	if not myRoot then return nil end
+-- ================= AIM GIỮ MỤC TIÊU (NO DELAY SWAP) =================
+local LockedPlayer = nil
+local LockedAt = 0
 
-	local bestRoot, bestDist = nil, maxDist or 250
+local function IsValidTarget(plr, maxDist)
+	if not plr or plr == LocalPlayer then return nil end
+	local char = plr.Character
+	local myRoot = LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart")
+	if not char or not myRoot then return nil end
+	local hum = char:FindFirstChildOfClass("Humanoid")
+	local root = char:FindFirstChild("HumanoidRootPart")
+	if not hum or hum.Health <= 0 or not root then return nil end
+	local d = (root.Position - myRoot.Position).Magnitude
+	if d > (maxDist or 300) then return nil end
+	return root, d
+end
+
+local function PickStickyTarget(maxDist)
+	local now = os.clock()
+	if LockedPlayer then
+		local root = IsValidTarget(LockedPlayer, maxDist)
+		local heldTooLong = (now - LockedAt) >= (Settings.AimHoldSec or 2.0)
+		if root and not heldTooLong then
+			return root, LockedPlayer
+		end
+		LockedPlayer = nil
+	end
+
+	local bestRoot, bestPlr, bestDist = nil, nil, maxDist or 300
 	for _, plr in ipairs(Players:GetPlayers()) do
-		if plr ~= LocalPlayer and plr.Character then
-			local hum = plr.Character:FindFirstChildOfClass("Humanoid")
-			local root = plr.Character:FindFirstChild("HumanoidRootPart")
-			if hum and hum.Health > 0 and root then
-				local d = (root.Position - myRoot.Position).Magnitude
-				if d < bestDist then
-					bestDist = d
-					bestRoot = root
-				end
-			end
+		local root, d = IsValidTarget(plr, bestDist)
+		if root and d < bestDist then
+			bestDist = d
+			bestRoot = root
+			bestPlr = plr
 		end
 	end
-	return bestRoot, bestDist
+
+	if bestPlr then
+		LockedPlayer = bestPlr
+		LockedAt = now
+	end
+	return bestRoot, bestPlr
 end
 
 TrackConn(RunService.RenderStepped:Connect(function()
 	if Destroyed or not Settings.AimEnabled or not Camera then return end
-	local targetRoot = GetNearestPlayerRoot(Settings.AimRange)
+	local targetRoot = PickStickyTarget(Settings.AimRange)
 	if targetRoot then
 		local camPos = Camera.CFrame.Position
 		local goal = CFrame.lookAt(camPos, targetRoot.Position)
-		Camera.CFrame = Camera.CFrame:Lerp(goal, math.clamp(Settings.AimSmooth, 0.05, 1))
+		Camera.CFrame = Camera.CFrame:Lerp(goal, 0.85)
 	end
 end))
 
@@ -321,20 +423,10 @@ table.insert(Threads, task.spawn(function()
 					else
 						if not old then
 							old = Instance.new("BillboardGui")
-							old.Name = EspTag
-							old.Size = UDim2.new(0, 195, 0, 50)
-							old.StudsOffset = Vector3.new(0, 2.8, 0)
-							old.AlwaysOnTop = true
-							old.Parent = head
+							old.Name = EspTag; old.Size = UDim2.new(0, 195, 0, 50); old.StudsOffset = Vector3.new(0, 2.8, 0); old.AlwaysOnTop = true; old.Parent = head
 							local lbl = Instance.new("TextLabel", old)
-							lbl.Name = "Info"
-							lbl.Size = UDim2.new(1, 0, 1, 0)
-							lbl.BackgroundColor3 = Color3.fromRGB(16, 34, 25)
-							lbl.BackgroundTransparency = 0.3
-							lbl.TextColor3 = Color3.fromRGB(134, 239, 172)
-							lbl.Font = Enum.Font.GothamBold
-							lbl.TextSize = 11
-							lbl.TextWrapped = true
+							lbl.Name = "Info"; lbl.Size = UDim2.new(1, 0, 1, 0); lbl.BackgroundColor3 = Color3.fromRGB(16, 34, 25); lbl.BackgroundTransparency = 0.3
+							lbl.TextColor3 = Color3.fromRGB(134, 239, 172); lbl.Font = Enum.Font.GothamBold; lbl.TextSize = 11; lbl.TextWrapped = true
 							Instance.new("UICorner", lbl).CornerRadius = UDim.new(0, 6)
 						end
 						local fruit = DetectFruit(plr.Character) or DetectFruit(plr:FindFirstChild("Backpack")) or "Không có"
@@ -366,7 +458,7 @@ local function QueueNext()
 	end)
 end
 
--- ================= HOP SERVER (FIX LỖI + ƯU TIÊN 8-9 NGƯỜI) =================
+-- ================= HOP SERVER (NGẪU NHIÊN + ƯU TIÊN 8-9 NGƯỜI) =================
 local AllIDs, foundAnything = {}, ""
 local actualHour = os.date("!*t").hour
 local hopToken = 0
@@ -393,10 +485,9 @@ end
 
 local function SafeFetchServers(url)
 	local now = os.clock()
-	local gap = math.random(25, 42) / 10
+	local gap = math.random(18, 32) / 10
 	if now - lastApi < gap then task.wait(gap - (now - lastApi)) end
 	lastApi = os.clock()
-
 	local ok, raw = pcall(function() return game:HttpGet(url) end)
 	if not ok or type(raw) ~= "string" then return nil end
 	local ok2, data = pcall(function() return HttpService:JSONDecode(raw) end)
@@ -410,6 +501,11 @@ local function StopHop(reason)
 	if StatusLbl then StatusLbl.Text = reason or "⏸️ Đã dừng Hop" end
 end
 
+local function PickRandom(list)
+	if #list == 0 then return nil end
+	return list[math.random(1, #list)]
+end
+
 local function TryHopOnce(token)
 	if Destroyed or not isHopping or token ~= hopToken then return false end
 
@@ -420,55 +516,63 @@ local function TryHopOnce(token)
 		end
 	end)
 
-	local url = ("https://games.roblox.com/v1/games/%s/servers/Public?sortOrder=Desc&limit=100"):format(PlaceID)
-	if foundAnything ~= "" then url = url .. "&cursor=" .. foundAnything end
+	local sortDir = (math.random(1, 2) == 1) and "Desc" or "Asc"
+	local url = ("https://games.roblox.com/v1/games/%s/servers/Public?sortOrder=%s&limit=100"):format(PlaceID, sortDir)
+	if foundAnything ~= "" and math.random(1, 3) == 1 then
+		url = url .. "&cursor=" .. foundAnything
+	end
 
 	local Site = SafeFetchServers(url)
 	if not Site or type(Site.data) ~= "table" then
 		foundAnything = ""
-		task.wait(3)
+		task.wait(2.5)
 		return false
 	end
 	foundAnything = (Site.nextPageCursor and Site.nextPageCursor ~= "null") and Site.nextPageCursor or ""
 
-	local candidates = {}
+	local preferred, active, fallback = {}, {}, {}
 	for _, v in ipairs(Site.data) do
 		local playing = tonumber(v.playing) or 0
 		local maxP = tonumber(v.maxPlayers) or 0
 		local ID = tostring(v.id)
 		if ID ~= "" and ID ~= OldJobId and playing < maxP and not IsVisited(ID) then
-			table.insert(candidates, { v = v, playing = playing, id = ID })
+			local item = { v = v, playing = playing, id = ID }
+			if playing >= Settings.HopMinPlayers and playing <= Settings.HopMaxPlayers then
+				table.insert(preferred, item)
+			elseif playing > 0 then
+				table.insert(active, item)
+			else
+				table.insert(fallback, item)
+			end
 		end
 	end
 
-	local picked
-	for _, c in ipairs(candidates) do
-		if c.playing >= Settings.HopMinPlayers and c.playing <= Settings.HopMaxPlayers then
-			picked = c; break
-		end
-	end
+	local picked = PickRandom(preferred) or PickRandom(active) or PickRandom(fallback)
 	if not picked then
-		for _, c in ipairs(candidates) do
-			if c.playing > 0 then picked = c; break end
-		end
+		AllIDs = { actualHour }
+		return false
 	end
-	if not picked then picked = candidates[1] end
-	if not picked then return false end
 
 	table.insert(AllIDs, picked.id)
 	pcall(function() if writefile then writefile(ServerFile, HttpService:JSONEncode(AllIDs)) end end)
 	QueueNext()
-	SendWebhook("🌿 DEXOFCTB • Đổi Server", string.format("**User:** %s\n**Players:** %d/%s\n**New Job:** `%s`", LocalPlayer.Name, picked.playing, tostring(picked.v.maxPlayers), picked.id), 0x86EFAC)
+	task.spawn(function()
+		SendWebhook(
+			"🌿 DEXOFCTB • Random Hop",
+			string.format("**User:** %s\n**Players:** %d/%s\n**Job:** `%s`", LocalPlayer.Name, picked.playing, tostring(picked.v.maxPlayers), picked.id),
+			0x86EFAC
+		)
+	end)
 
 	local okTele = pcall(function()
 		TeleportService:TeleportToPlaceInstance(PlaceID, picked.id, LocalPlayer)
 	end)
 	if not okTele then
 		queued = false
-		task.wait(2.5)
+		task.wait(2)
 		return false
 	end
-	task.wait(5)
+	task.wait(4.5)
 	return true
 end
 
@@ -478,15 +582,14 @@ local function StartHop()
 	hopToken += 1
 	local myToken = hopToken
 	SaveCfg()
-	if StatusLbl then StatusLbl.Text = "🔍 Đang tìm server 8-9 người..." end
 
 	table.insert(Threads, task.spawn(function()
 		local tries = 0
 		while not Destroyed and isHopping and myToken == hopToken do
 			tries += 1
-			if StatusLbl then StatusLbl.Text = ("🔍 Tìm server 8-9P (lần %d)..."):format(tries) end
+			if StatusLbl then StatusLbl.Text = ("🎲 Chọn server ngẫu nhiên (lần %d)..."):format(tries) end
 			TryHopOnce(myToken)
-			task.wait(2)
+			task.wait(1.8)
 		end
 	end))
 end
@@ -498,159 +601,79 @@ for _, c in ipairs(ParentGui:GetChildren()) do
 end
 
 local Gui = Instance.new("ScreenGui")
-Gui.Name = RandName(14)
-Gui:SetAttribute("DEXOFCTB_UI", true)
-Gui.ResetOnSpawn = false
-Gui.Parent = ParentGui
+Gui.Name = RandName(14); Gui:SetAttribute("DEXOFCTB_UI", true); Gui.ResetOnSpawn = false; Gui.Parent = ParentGui
 
 local Banner = Instance.new("Frame")
-Banner.Size = UDim2.new(0, 340, 0, 44)
-Banner.Position = UDim2.new(0.5, -170, 0, -60)
-Banner.BackgroundColor3 = Color3.fromRGB(20, 42, 32)
-Banner.BorderSizePixel = 0
-Banner.Visible = false
-Banner.Parent = Gui
+Banner.Size = UDim2.new(0, 340, 0, 44); Banner.Position = UDim2.new(0.5, -170, 0, -60)
+Banner.BackgroundColor3 = Color3.fromRGB(20, 42, 32); Banner.Visible = false; Banner.Parent = Gui
 Instance.new("UICorner", Banner).CornerRadius = UDim.new(0, 10)
-local BannerStroke = Instance.new("UIStroke", Banner)
-BannerStroke.Color = Color3.fromRGB(134, 239, 172)
-BannerStroke.Thickness = 1.6
-
-local BannerLbl = Instance.new("TextLabel")
-BannerLbl.Size = UDim2.new(1, -16, 1, 0)
-BannerLbl.Position = UDim2.new(0, 8, 0, 0)
-BannerLbl.BackgroundTransparency = 1
-BannerLbl.TextWrapped = true
-BannerLbl.TextTruncate = Enum.TextTruncate.AtEnd
-BannerLbl.Font = Enum.Font.GothamBold
-BannerLbl.TextSize = 11
-BannerLbl.TextColor3 = Color3.fromRGB(220, 252, 231)
-BannerLbl.Parent = Banner
+local BannerLbl = Instance.new("TextLabel", Banner)
+BannerLbl.Size = UDim2.new(1, -16, 1, 0); BannerLbl.Position = UDim2.new(0, 8, 0, 0); BannerLbl.BackgroundTransparency = 1
+BannerLbl.TextTruncate = Enum.TextTruncate.AtEnd; BannerLbl.Font = Enum.Font.GothamBold; BannerLbl.TextSize = 11; BannerLbl.TextColor3 = Color3.fromRGB(220, 252, 231)
 
 local function ShowBanner(msg)
-	Banner.Visible = true
-	BannerLbl.Text = "📢 " .. tostring(msg)
+	Banner.Visible = true; BannerLbl.Text = "📢 " .. tostring(msg)
 	TweenService:Create(Banner, TweenInfo.new(0.25), { Position = UDim2.new(0.5, -170, 0, 12) }):Play()
 	task.delay(4.5, function()
 		if not Destroyed and Banner then
 			local tw = TweenService:Create(Banner, TweenInfo.new(0.25), { Position = UDim2.new(0.5, -170, 0, -60) })
-			tw:Play()
-			tw.Completed:Wait()
-			Banner.Visible = false
+			tw:Play(); tw.Completed:Wait(); Banner.Visible = false
 		end
 	end)
 end
 
 local CircleToggle = Instance.new("ImageButton")
-CircleToggle.Size = UDim2.new(0, 48, 0, 48)
-CircleToggle.Position = UDim2.new(1, -62, 0, 12)
-CircleToggle.BackgroundColor3 = Color3.fromRGB(24, 52, 39)
-CircleToggle.Image = "https://images.unsplash.com/photo-1578632767115-351597cf2477?w=200"
-CircleToggle.ScaleType = Enum.ScaleType.Crop
-CircleToggle.Visible = false
-CircleToggle.Parent = Gui
+CircleToggle.Size = UDim2.new(0, 48, 0, 48); CircleToggle.Position = UDim2.new(1, -62, 0, 12)
+CircleToggle.BackgroundColor3 = Color3.fromRGB(24, 52, 39); CircleToggle.Image = "https://images.unsplash.com/photo-1578632767115-351597cf2477?w=200"
+CircleToggle.ScaleType = Enum.ScaleType.Crop; CircleToggle.Visible = false; CircleToggle.Parent = Gui
 Instance.new("UICorner", CircleToggle).CornerRadius = UDim.new(1, 0)
-local CircleStroke = Instance.new("UIStroke", CircleToggle)
-CircleStroke.Color = Color3.fromRGB(134, 239, 172)
-CircleStroke.Thickness = 2
-
-local CircleTag = Instance.new("TextLabel")
-CircleTag.Size = UDim2.new(1, 0, 0, 16)
-CircleTag.Position = UDim2.new(0, 0, 1, -16)
-CircleTag.BackgroundColor3 = Color3.fromRGB(20, 42, 32)
-CircleTag.BackgroundTransparency = 0.25
-CircleTag.Text = "🌿"
-CircleTag.TextSize = 11
-CircleTag.Font = Enum.Font.GothamBold
-CircleTag.TextColor3 = Color3.fromRGB(187, 247, 208)
-CircleTag.Parent = CircleToggle
+Instance.new("UIStroke", CircleToggle).Color = Color3.fromRGB(134, 239, 172)
 
 local Root = Instance.new("Frame")
-Root.Size = UDim2.new(0, 460, 0, 272)
-Root.Position = UDim2.new(0.5, -230, 0.5, -136)
-Root.BackgroundColor3 = Color3.fromRGB(16, 31, 24)
-Root.BorderSizePixel = 0
-Root.Parent = Gui
+Root.Size = UDim2.new(0, 464, 0, 276); Root.Position = UDim2.new(0.5, -232, 0.5, -138)
+Root.BackgroundColor3 = Color3.fromRGB(16, 31, 24); Root.Parent = Gui
 Instance.new("UICorner", Root).CornerRadius = UDim.new(0, 12)
-local Stroke = Instance.new("UIStroke", Root)
-Stroke.Color = Color3.fromRGB(134, 239, 172)
-Stroke.Thickness = 1.8
+Instance.new("UIStroke", Root).Color = Color3.fromRGB(134, 239, 172)
 
-local Top = Instance.new("Frame")
-Top.Size = UDim2.new(1, 0, 0, 34)
-Top.BackgroundColor3 = Color3.fromRGB(24, 48, 37)
-Top.BorderSizePixel = 0
-Top.Parent = Root
+local Top = Instance.new("Frame", Root)
+Top.Size = UDim2.new(1, 0, 0, 34); Top.BackgroundColor3 = Color3.fromRGB(24, 48, 37)
 Instance.new("UICorner", Top).CornerRadius = UDim.new(0, 12)
 
-local Title = Instance.new("TextLabel")
-Title.Size = UDim2.new(1, -80, 1, 0)
-Title.Position = UDim2.new(0, 12, 0, 0)
-Title.BackgroundTransparency = 1
-Title.Text = "🌿 DEXOFCTB • V4"
-Title.TextColor3 = Color3.fromRGB(187, 247, 208)
-Title.Font = Enum.Font.GothamBold
-Title.TextSize = 13
-Title.TextXAlignment = Enum.TextXAlignment.Left
-Title.Parent = Top
+local Title = Instance.new("TextLabel", Top)
+Title.Size = UDim2.new(1, -80, 1, 0); Title.Position = UDim2.new(0, 12, 0, 0); Title.BackgroundTransparency = 1
+Title.Text = "🌿 DEXOFCTB • STICKY AIM & RANDOM HOP"; Title.TextColor3 = Color3.fromRGB(187, 247, 208); Title.Font = Enum.Font.GothamBold; Title.TextSize = 12; Title.TextXAlignment = Enum.TextXAlignment.Left
 
-local MiniBtn = Instance.new("TextButton")
-MiniBtn.Size = UDim2.new(0, 26, 0, 24)
-MiniBtn.Position = UDim2.new(1, -34, 0, 5)
-MiniBtn.BackgroundColor3 = Color3.fromRGB(74, 222, 128)
-MiniBtn.Text = "●"
-MiniBtn.TextColor3 = Color3.fromRGB(15, 30, 22)
-MiniBtn.Font = Enum.Font.GothamBold
-MiniBtn.TextSize = 12
-MiniBtn.Parent = Top
+local MiniBtn = Instance.new("TextButton", Top)
+MiniBtn.Size = UDim2.new(0, 26, 0, 24); MiniBtn.Position = UDim2.new(1, -34, 0, 5); MiniBtn.BackgroundColor3 = Color3.fromRGB(74, 222, 128)
+MiniBtn.Text = "●"; MiniBtn.TextColor3 = Color3.fromRGB(15, 30, 22); MiniBtn.Font = Enum.Font.GothamBold; MiniBtn.TextSize = 12
 Instance.new("UICorner", MiniBtn).CornerRadius = UDim.new(1, 0)
 
-local Body = Instance.new("Frame")
-Body.Size = UDim2.new(1, 0, 1, -34)
-Body.Position = UDim2.new(0, 0, 0, 34)
-Body.BackgroundTransparency = 1
-Body.Parent = Root
+local Body = Instance.new("Frame", Root)
+Body.Size = UDim2.new(1, 0, 1, -34); Body.Position = UDim2.new(0, 0, 0, 34); Body.BackgroundTransparency = 1
 
-local Side = Instance.new("ScrollingFrame")
-Side.Size = UDim2.new(0, 126, 1, -12)
-Side.Position = UDim2.new(0, 8, 0, 6)
-Side.BackgroundColor3 = Color3.fromRGB(20, 40, 31)
-Side.BorderSizePixel = 0
-Side.ScrollBarThickness = 3
-Side.CanvasSize = UDim2.new(0, 0, 0, 300)
-Side.Parent = Body
+local Side = Instance.new("ScrollingFrame", Body)
+Side.Size = UDim2.new(0, 126, 1, -12); Side.Position = UDim2.new(0, 8, 0, 6); Side.BackgroundColor3 = Color3.fromRGB(20, 40, 31); Side.ScrollBarThickness = 3; Side.CanvasSize = UDim2.new(0, 0, 0, 300)
 Instance.new("UICorner", Side).CornerRadius = UDim.new(0, 9)
 
 local function MakeTabBtn(text, y)
-	local b = Instance.new("TextButton")
-	b.Size = UDim2.new(1, -10, 0, 34)
-	b.Position = UDim2.new(0, 5, 0, y)
-	b.BackgroundColor3 = Color3.fromRGB(34, 68, 52)
-	b.Text = text
-	b.TextColor3 = Color3.fromRGB(220, 252, 231)
-	b.Font = Enum.Font.GothamBold
-	b.TextSize = 11
-	b.TextTruncate = Enum.TextTruncate.AtEnd
-	b.Parent = Side
+	local b = Instance.new("TextButton", Side)
+	b.Size = UDim2.new(1, -10, 0, 34); b.Position = UDim2.new(0, 5, 0, y); b.BackgroundColor3 = Color3.fromRGB(34, 68, 52)
+	b.Text = text; b.TextColor3 = Color3.fromRGB(220, 252, 231); b.Font = Enum.Font.GothamBold; b.TextSize = 11; b.TextTruncate = Enum.TextTruncate.AtEnd
 	Instance.new("UICorner", b).CornerRadius = UDim.new(0, 7)
 	return b
 end
 
-local TabHopBtn = MakeTabBtn("🚀 Hop 8-9P", 6)
-local TabAimBtn = MakeTabBtn("🎯 Aim & ESP", 44)
+local TabHopBtn = MakeTabBtn("🎲 Random Hop", 6)
+local TabAimBtn = MakeTabBtn("🎯 Aim Giữ", 44)
 local TabLagBtn = MakeTabBtn("⚡ Fix Lag+", 82)
-local TabChatBtn = MakeTabBtn("💬 Chat RT", 120)
+local TabChatBtn = MakeTabBtn("💬 Chat Log", 120)
 local TabHookBtn = MakeTabBtn("🔔 Webhook", 158)
 local TabAdminBtn = MakeTabBtn("👑 Admin", 196)
 local TabSupBtn = MakeTabBtn("🌿 Hỗ trợ", 234)
 
 local function MakePanel()
-	local p = Instance.new("Frame")
-	p.Size = UDim2.new(1, -148, 1, -12)
-	p.Position = UDim2.new(0, 140, 0, 6)
-	p.BackgroundColor3 = Color3.fromRGB(20, 40, 31)
-	p.BorderSizePixel = 0
-	p.Visible = false
-	p.Parent = Body
+	local p = Instance.new("Frame", Body)
+	p.Size = UDim2.new(1, -148, 1, -12); p.Position = UDim2.new(0, 140, 0, 6); p.BackgroundColor3 = Color3.fromRGB(20, 40, 31); p.Visible = false
 	Instance.new("UICorner", p).CornerRadius = UDim.new(0, 9)
 	return p
 end
@@ -659,13 +682,8 @@ local PanelHop, PanelAim, PanelLag, PanelChat, PanelHook, PanelAdmin, PanelSup =
 	MakePanel(), MakePanel(), MakePanel(), MakePanel(), MakePanel(), MakePanel(), MakePanel()
 
 local tabs = {
-	{ PanelHop, TabHopBtn },
-	{ PanelAim, TabAimBtn },
-	{ PanelLag, TabLagBtn },
-	{ PanelChat, TabChatBtn },
-	{ PanelHook, TabHookBtn },
-	{ PanelAdmin, TabAdminBtn },
-	{ PanelSup, TabSupBtn }
+	{ PanelHop, TabHopBtn }, { PanelAim, TabAimBtn }, { PanelLag, TabLagBtn },
+	{ PanelChat, TabChatBtn }, { PanelHook, TabHookBtn }, { PanelAdmin, TabAdminBtn }, { PanelSup, TabSupBtn }
 }
 
 local function SwitchTab(p, b)
@@ -694,111 +712,112 @@ Instance.new("UICorner", ToggleHop).CornerRadius = UDim.new(0, 8)
 
 local HopNow = Instance.new("TextButton", PanelHop)
 HopNow.Size = UDim2.new(1, -20, 0, 34); HopNow.Position = UDim2.new(0, 10, 0, 88); HopNow.BackgroundColor3 = Color3.fromRGB(52, 168, 112)
-HopNow.Text = "⚡ ĐỔI / DỪNG HOP (8-9P)"; HopNow.TextColor3 = Color3.fromRGB(255, 255, 255); HopNow.Font = Enum.Font.GothamBold; HopNow.TextSize = 12
+HopNow.Text = "🎲 HOP SERVER NGẪU NHIÊN"; HopNow.TextColor3 = Color3.fromRGB(255, 255, 255); HopNow.Font = Enum.Font.GothamBold; HopNow.TextSize = 12
 Instance.new("UICorner", HopNow).CornerRadius = UDim.new(0, 8)
 
 StatusLbl = Instance.new("TextLabel", PanelHop)
 StatusLbl.Size = UDim2.new(1, -20, 0, 50); StatusLbl.Position = UDim2.new(0, 10, 0, 132); StatusLbl.BackgroundTransparency = 1
 StatusLbl.TextWrapped = true; StatusLbl.TextColor3 = Color3.fromRGB(187, 247, 208); StatusLbl.Font = Enum.Font.GothamSemibold; StatusLbl.TextSize = 11; StatusLbl.TextXAlignment = Enum.TextXAlignment.Left
 
--- Tab Aim & ESP
+-- Tab Aim Giữ
 local AimBtn = Instance.new("TextButton", PanelAim)
-AimBtn.Size = UDim2.new(1, -20, 0, 34); AimBtn.Position = UDim2.new(0, 10, 0, 12); AimBtn.Font = Enum.Font.GothamBold; AimBtn.TextSize = 11
+AimBtn.Size = UDim2.new(1, -20, 0, 32); AimBtn.Position = UDim2.new(0, 10, 0, 10); AimBtn.Font = Enum.Font.GothamBold; AimBtn.TextSize = 11
 Instance.new("UICorner", AimBtn).CornerRadius = UDim.new(0, 7)
 
+local HoldLbl = Instance.new("TextLabel", PanelAim)
+HoldLbl.Size = UDim2.new(1, -20, 0, 18); HoldLbl.Position = UDim2.new(0, 10, 0, 48); HoldLbl.BackgroundTransparency = 1
+HoldLbl.TextColor3 = Color3.fromRGB(187, 247, 208); HoldLbl.Font = Enum.Font.GothamBold; HoldLbl.TextSize = 10; HoldLbl.TextXAlignment = Enum.TextXAlignment.Left
+
+local HoldTrack = Instance.new("Frame", PanelAim)
+HoldTrack.Size = UDim2.new(1, -20, 0, 16); HoldTrack.Position = UDim2.new(0, 10, 0, 68); HoldTrack.BackgroundColor3 = Color3.fromRGB(31, 61, 47)
+Instance.new("UICorner", HoldTrack).CornerRadius = UDim.new(1, 0)
+
+local HoldFill = Instance.new("TextButton", HoldTrack)
+HoldFill.Size = UDim2.new(0.2, 0, 1, 0); HoldFill.BackgroundColor3 = Color3.fromRGB(74, 222, 128); HoldFill.Text = ""
+Instance.new("UICorner", HoldFill).CornerRadius = UDim.new(1, 0)
+
 local AimRangeBox = Instance.new("TextBox", PanelAim)
-AimRangeBox.Size = UDim2.new(1, -20, 0, 30); AimRangeBox.Position = UDim2.new(0, 10, 0, 54); AimRangeBox.BackgroundColor3 = Color3.fromRGB(31, 61, 47)
-AimRangeBox.Text = tostring(Settings.AimRange); AimRangeBox.PlaceholderText = "Tầm aim (studs)"; AimRangeBox.TextColor3 = Color3.fromRGB(134, 239, 172); AimRangeBox.Font = Enum.Font.GothamBold; AimRangeBox.TextSize = 11; AimRangeBox.ClearTextOnFocus = false
+AimRangeBox.Size = UDim2.new(1, -20, 0, 28); AimRangeBox.Position = UDim2.new(0, 10, 0, 92); AimRangeBox.BackgroundColor3 = Color3.fromRGB(31, 61, 47)
+AimRangeBox.Text = tostring(Settings.AimRange); AimRangeBox.TextColor3 = Color3.fromRGB(134, 239, 172); AimRangeBox.Font = Enum.Font.GothamBold; AimRangeBox.TextSize = 11; AimRangeBox.ClearTextOnFocus = false
 Instance.new("UICorner", AimRangeBox).CornerRadius = UDim.new(0, 7)
 
 local EspBtn = Instance.new("TextButton", PanelAim)
-EspBtn.Size = UDim2.new(1, -20, 0, 34); EspBtn.Position = UDim2.new(0, 10, 0, 92); EspBtn.Font = Enum.Font.GothamBold; EspBtn.TextSize = 11
+EspBtn.Size = UDim2.new(1, -20, 0, 32); EspBtn.Position = UDim2.new(0, 10, 0, 128); EspBtn.Font = Enum.Font.GothamBold; EspBtn.TextSize = 11
 Instance.new("UICorner", EspBtn).CornerRadius = UDim.new(0, 7)
 
 -- Tab Fix Lag+
 local LowFpsBtn = Instance.new("TextButton", PanelLag)
-LowFpsBtn.Size = UDim2.new(1, -20, 0, 32); LowFpsBtn.Position = UDim2.new(0, 10, 0, 10); LowFpsBtn.Font = Enum.Font.GothamBold; LowFpsBtn.TextSize = 11
+LowFpsBtn.Size = UDim2.new(1, -20, 0, 34); LowFpsBtn.Position = UDim2.new(0, 10, 0, 12); LowFpsBtn.Font = Enum.Font.GothamBold; LowFpsBtn.TextSize = 11
 Instance.new("UICorner", LowFpsBtn).CornerRadius = UDim.new(0, 7)
 
 local LagBox = Instance.new("TextBox", PanelLag)
-LagBox.Size = UDim2.new(1, -20, 0, 30); LagBox.Position = UDim2.new(0, 10, 0, 48); LagBox.BackgroundColor3 = Color3.fromRGB(31, 61, 47)
-LagBox.Text = tostring(Settings.LagPercent); LagBox.PlaceholderText = "% Fix Lag (0-100)"; LagBox.TextColor3 = Color3.fromRGB(134, 239, 172); LagBox.Font = Enum.Font.GothamBold; LagBox.TextSize = 12; LagBox.ClearTextOnFocus = false
+LagBox.Size = UDim2.new(1, -20, 0, 32); LagBox.Position = UDim2.new(0, 10, 0, 54); LagBox.BackgroundColor3 = Color3.fromRGB(31, 61, 47)
+LagBox.Text = tostring(Settings.LagPercent); LagBox.TextColor3 = Color3.fromRGB(134, 239, 172); LagBox.Font = Enum.Font.GothamBold; LagBox.TextSize = 12; LagBox.ClearTextOnFocus = false
 Instance.new("UICorner", LagBox).CornerRadius = UDim.new(0, 7)
 
 local UpdateBtn = Instance.new("TextButton", PanelLag)
-UpdateBtn.Size = UDim2.new(1, -20, 0, 32); UpdateBtn.Position = UDim2.new(0, 10, 0, 86); UpdateBtn.BackgroundColor3 = Color3.fromRGB(45, 138, 94)
-UpdateBtn.Text = "🔄 UPDATE & ANTI-BAN LITE"; UpdateBtn.TextColor3 = Color3.fromRGB(255, 255, 255); UpdateBtn.Font = Enum.Font.GothamBold; UpdateBtn.TextSize = 11
+UpdateBtn.Size = UDim2.new(1, -20, 0, 34); UpdateBtn.Position = UDim2.new(0, 10, 0, 96); UpdateBtn.BackgroundColor3 = Color3.fromRGB(45, 138, 94)
+UpdateBtn.Text = "🔄 UPDATE SCRIPT"; UpdateBtn.TextColor3 = Color3.fromRGB(255, 255, 255); UpdateBtn.Font = Enum.Font.GothamBold; UpdateBtn.TextSize = 11
 Instance.new("UICorner", UpdateBtn).CornerRadius = UDim.new(0, 7)
 
--- Tab Chat Realtime
+-- Tab Chat Log (giữ lịch sử sau khi out)
 local ChatLog = Instance.new("ScrollingFrame", PanelChat)
-ChatLog.Size = UDim2.new(1, -20, 0, 118); ChatLog.Position = UDim2.new(0, 10, 0, 10); ChatLog.BackgroundColor3 = Color3.fromRGB(15, 30, 23); ChatLog.ScrollBarThickness = 3
+ChatLog.Size = UDim2.new(1, -20, 0, 126); ChatLog.Position = UDim2.new(0, 10, 0, 8); ChatLog.BackgroundColor3 = Color3.fromRGB(15, 30, 23); ChatLog.ScrollBarThickness = 3
 Instance.new("UICorner", ChatLog).CornerRadius = UDim.new(0, 7)
 
 local ChatLogLbl = Instance.new("TextLabel", ChatLog)
-ChatLogLbl.Size = UDim2.new(1, -10, 0, 400); ChatLogLbl.Position = UDim2.new(0, 5, 0, 4); ChatLogLbl.BackgroundTransparency = 1
+ChatLogLbl.Size = UDim2.new(1, -10, 0, 600); ChatLogLbl.Position = UDim2.new(0, 5, 0, 4); ChatLogLbl.BackgroundTransparency = 1
 ChatLogLbl.TextWrapped = true; ChatLogLbl.TextYAlignment = Enum.TextYAlignment.Top; ChatLogLbl.TextXAlignment = Enum.TextXAlignment.Left
 ChatLogLbl.TextColor3 = Color3.fromRGB(220, 252, 231); ChatLogLbl.Font = Enum.Font.Gotham; ChatLogLbl.TextSize = 10
-ChatLogLbl.Text = "🌿 Đặt ChatEndpoint ở Webhook/API để chat đa người chơi thực tế."
 
 local ChatInput = Instance.new("TextBox", PanelChat)
-ChatInput.Size = UDim2.new(0.72, -12, 0, 30); ChatInput.Position = UDim2.new(0, 10, 0, 136); ChatInput.BackgroundColor3 = Color3.fromRGB(31, 61, 47)
+ChatInput.Size = UDim2.new(0.72, -12, 0, 30); ChatInput.Position = UDim2.new(0, 10, 0, 142); ChatInput.BackgroundColor3 = Color3.fromRGB(31, 61, 47)
 ChatInput.PlaceholderText = "Nhập tin nhắn..."; ChatInput.TextColor3 = Color3.fromRGB(220, 252, 231); ChatInput.Font = Enum.Font.Gotham; ChatInput.TextSize = 11; ChatInput.ClearTextOnFocus = false
 Instance.new("UICorner", ChatInput).CornerRadius = UDim.new(0, 6)
 
 local ChatSend = Instance.new("TextButton", PanelChat)
-ChatSend.Size = UDim2.new(0.26, -6, 0, 30); ChatSend.Position = UDim2.new(0.74, 0, 0, 136); ChatSend.BackgroundColor3 = Color3.fromRGB(74, 222, 128)
+ChatSend.Size = UDim2.new(0.26, -6, 0, 30); ChatSend.Position = UDim2.new(0.74, 0, 0, 142); ChatSend.BackgroundColor3 = Color3.fromRGB(74, 222, 128)
 ChatSend.Text = "GỬI"; ChatSend.TextColor3 = Color3.fromRGB(15, 30, 22); ChatSend.Font = Enum.Font.GothamBold; ChatSend.TextSize = 11
 Instance.new("UICorner", ChatSend).CornerRadius = UDim.new(0, 6)
 
--- Tab Webhook & Chat API
+-- Tab Webhook
 local HookBox = Instance.new("TextBox", PanelHook)
-HookBox.Size = UDim2.new(1, -20, 0, 28); HookBox.Position = UDim2.new(0, 10, 0, 10); HookBox.BackgroundColor3 = Color3.fromRGB(31, 61, 47)
-HookBox.Text = Settings.WebhookURL; HookBox.PlaceholderText = "Discord Webhook URL..."; HookBox.TextColor3 = Color3.fromRGB(220, 252, 231); HookBox.Font = Enum.Font.Gotham; HookBox.TextSize = 10; HookBox.TextTruncate = Enum.TextTruncate.AtEnd; HookBox.ClearTextOnFocus = false
-Instance.new("UICorner", HookBox).CornerRadius = UDim.new(0, 6)
+HookBox.Size = UDim2.new(1, -20, 0, 32); HookBox.Position = UDim2.new(0, 10, 0, 10); HookBox.BackgroundColor3 = Color3.fromRGB(31, 61, 47)
+HookBox.Text = Settings.WebhookURL; HookBox.PlaceholderText = "Dán Discord Webhook URL..."; HookBox.TextColor3 = Color3.fromRGB(220, 252, 231); HookBox.Font = Enum.Font.Gotham; HookBox.TextSize = 10; HookBox.TextTruncate = Enum.TextTruncate.AtEnd; HookBox.ClearTextOnFocus = false
+Instance.new("UICorner", HookBox).CornerRadius = UDim.new(0, 7)
 
 local ChatApiBox = Instance.new("TextBox", PanelHook)
-ChatApiBox.Size = UDim2.new(1, -20, 0, 28); ChatApiBox.Position = UDim2.new(0, 10, 0, 44); ChatApiBox.BackgroundColor3 = Color3.fromRGB(31, 61, 47)
+ChatApiBox.Size = UDim2.new(1, -20, 0, 30); ChatApiBox.Position = UDim2.new(0, 10, 0, 48); ChatApiBox.BackgroundColor3 = Color3.fromRGB(31, 61, 47)
 ChatApiBox.Text = Settings.ChatEndpoint; ChatApiBox.PlaceholderText = "Chat Realtime API URL (tùy chọn)"; ChatApiBox.TextColor3 = Color3.fromRGB(187, 247, 208); ChatApiBox.Font = Enum.Font.Gotham; ChatApiBox.TextSize = 10; ChatApiBox.TextTruncate = Enum.TextTruncate.AtEnd; ChatApiBox.ClearTextOnFocus = false
-Instance.new("UICorner", ChatApiBox).CornerRadius = UDim.new(0, 6)
+Instance.new("UICorner", ChatApiBox).CornerRadius = UDim.new(0, 7)
 
 local HookToggle = Instance.new("TextButton", PanelHook)
-HookToggle.Size = UDim2.new(0.48, -12, 0, 32); HookToggle.Position = UDim2.new(0, 10, 0, 80); HookToggle.Font = Enum.Font.GothamBold; HookToggle.TextSize = 10
+HookToggle.Size = UDim2.new(0.48, -12, 0, 32); HookToggle.Position = UDim2.new(0, 10, 0, 86); HookToggle.Font = Enum.Font.GothamBold; HookToggle.TextSize = 10
 Instance.new("UICorner", HookToggle).CornerRadius = UDim.new(0, 7)
 
 local HookTest = Instance.new("TextButton", PanelHook)
-HookTest.Size = UDim2.new(0.48, -12, 0, 32); HookTest.Position = UDim2.new(0.52, 2, 0, 80); HookTest.BackgroundColor3 = Color3.fromRGB(45, 138, 94)
+HookTest.Size = UDim2.new(0.48, -12, 0, 32); HookTest.Position = UDim2.new(0.52, 2, 0, 86); HookTest.BackgroundColor3 = Color3.fromRGB(45, 138, 94)
 HookTest.Text = "🧪 TEST"; HookTest.TextColor3 = Color3.fromRGB(255, 255, 255); HookTest.Font = Enum.Font.GothamBold; HookTest.TextSize = 10
 Instance.new("UICorner", HookTest).CornerRadius = UDim.new(0, 7)
 
+HookTip = Instance.new("TextLabel", PanelHook)
+HookTip.Size = UDim2.new(1, -20, 0, 40); HookTip.Position = UDim2.new(0, 10, 0, 126); HookTip.BackgroundTransparency = 1
+HookTip.TextWrapped = true; HookTip.TextXAlignment = Enum.TextXAlignment.Left; HookTip.TextColor3 = Color3.fromRGB(187, 247, 208); HookTip.Font = Enum.Font.GothamSemibold; HookTip.TextSize = 10
+HookTip.Text = "Tự chuẩn hóa discord.com & gửi khi đổi server."
+
 -- Tab Admin
-local AdminTargetBox = Instance.new("TextBox", PanelAdmin)
-AdminTargetBox.Size = UDim2.new(1, -20, 0, 28); AdminTargetBox.Position = UDim2.new(0, 10, 0, 8); AdminTargetBox.BackgroundColor3 = Color3.fromRGB(31, 61, 47)
-AdminTargetBox.PlaceholderText = "Username cần cấp/xóa Admin..."; AdminTargetBox.TextColor3 = Color3.fromRGB(220, 252, 231); AdminTargetBox.Font = Enum.Font.Gotham; AdminTargetBox.TextSize = 10; AdminTargetBox.ClearTextOnFocus = false
-Instance.new("UICorner", AdminTargetBox).CornerRadius = UDim.new(0, 6)
-
-local GrantAdminBtn = Instance.new("TextButton", PanelAdmin)
-GrantAdminBtn.Size = UDim2.new(0.48, -12, 0, 28); GrantAdminBtn.Position = UDim2.new(0, 10, 0, 42); GrantAdminBtn.BackgroundColor3 = Color3.fromRGB(74, 222, 128)
-GrantAdminBtn.Text = "➕ CẤP ADMIN"; GrantAdminBtn.TextColor3 = Color3.fromRGB(15, 30, 22); GrantAdminBtn.Font = Enum.Font.GothamBold; GrantAdminBtn.TextSize = 10
-Instance.new("UICorner", GrantAdminBtn).CornerRadius = UDim.new(0, 6)
-
-local RevokeAdminBtn = Instance.new("TextButton", PanelAdmin)
-RevokeAdminBtn.Size = UDim2.new(0.48, -12, 0, 28); RevokeAdminBtn.Position = UDim2.new(0.52, 2, 0, 42); RevokeAdminBtn.BackgroundColor3 = Color3.fromRGB(185, 65, 85)
-RevokeAdminBtn.Text = "➖ XÓA ADMIN"; RevokeAdminBtn.TextColor3 = Color3.fromRGB(255, 255, 255); RevokeAdminBtn.Font = Enum.Font.GothamBold; RevokeAdminBtn.TextSize = 10
-Instance.new("UICorner", RevokeAdminBtn).CornerRadius = UDim.new(0, 6)
-
 local AdminMsgBox = Instance.new("TextBox", PanelAdmin)
-AdminMsgBox.Size = UDim2.new(1, -20, 0, 28); AdminMsgBox.Position = UDim2.new(0, 10, 0, 76); AdminMsgBox.BackgroundColor3 = Color3.fromRGB(31, 61, 47)
+AdminMsgBox.Size = UDim2.new(1, -20, 0, 32); AdminMsgBox.Position = UDim2.new(0, 10, 0, 12); AdminMsgBox.BackgroundColor3 = Color3.fromRGB(31, 61, 47)
 AdminMsgBox.PlaceholderText = "Thông báo Admin..."; AdminMsgBox.TextColor3 = Color3.fromRGB(220, 252, 231); AdminMsgBox.Font = Enum.Font.Gotham; AdminMsgBox.TextSize = 10; AdminMsgBox.ClearTextOnFocus = false
-Instance.new("UICorner", AdminMsgBox).CornerRadius = UDim.new(0, 6)
+Instance.new("UICorner", AdminMsgBox).CornerRadius = UDim.new(0, 7)
 
 local SendNoticeBtn = Instance.new("TextButton", PanelAdmin)
-SendNoticeBtn.Size = UDim2.new(1, -20, 0, 28); SendNoticeBtn.Position = UDim2.new(0, 10, 0, 110); SendNoticeBtn.BackgroundColor3 = Color3.fromRGB(52, 168, 112)
-SendNoticeBtn.Text = "📢 GỬI THÔNG BÁO"; SendNoticeBtn.TextColor3 = Color3.fromRGB(255, 255, 255); SendNoticeBtn.Font = Enum.Font.GothamBold; SendNoticeBtn.TextSize = 10
-Instance.new("UICorner", SendNoticeBtn).CornerRadius = UDim.new(0, 6)
+SendNoticeBtn.Size = UDim2.new(1, -20, 0, 32); SendNoticeBtn.Position = UDim2.new(0, 10, 0, 52); SendNoticeBtn.BackgroundColor3 = Color3.fromRGB(74, 222, 128)
+SendNoticeBtn.Text = "📢 GỬI THÔNG BÁO"; SendNoticeBtn.TextColor3 = Color3.fromRGB(15, 30, 22); SendNoticeBtn.Font = Enum.Font.GothamBold; SendNoticeBtn.TextSize = 11
+Instance.new("UICorner", SendNoticeBtn).CornerRadius = UDim.new(0, 7)
 
 local AdminInfo = Instance.new("TextLabel", PanelAdmin)
-AdminInfo.Size = UDim2.new(1, -20, 0, 32); AdminInfo.Position = UDim2.new(0, 10, 0, 144); AdminInfo.BackgroundTransparency = 1
+AdminInfo.Size = UDim2.new(1, -20, 0, 60); AdminInfo.Position = UDim2.new(0, 10, 0, 94); AdminInfo.BackgroundTransparency = 1
 AdminInfo.TextWrapped = true; AdminInfo.TextXAlignment = Enum.TextXAlignment.Left; AdminInfo.TextColor3 = Color3.fromRGB(187, 247, 208); AdminInfo.Font = Enum.Font.GothamSemibold; AdminInfo.TextSize = 10
 
 -- Tab Hỗ trợ
@@ -814,18 +833,54 @@ Instance.new("UICorner", CopyInviteBtn).CornerRadius = UDim.new(0, 7)
 
 -- ================= LOGIC =================
 local remain = Settings.Minutes * 60
-local chatLines = {}
 
-local function PushChat(author, msg)
-	table.insert(chatLines, string.format("[%s] %s: %s", os.date("%H:%M"), author, msg))
-	if #chatLines > 30 then table.remove(chatLines, 1) end
-	ChatLogLbl.Text = table.concat(chatLines, "\n")
-	ChatLog.CanvasSize = UDim2.new(0, 0, 0, math.max(120, #chatLines * 18))
+local function RenderChat()
+	if #ChatHistory == 0 then
+		ChatLogLbl.Text = "🌿 Chưa có tin nhắn. Lịch sử sẽ tự lưu khi out."
+		ChatLog.CanvasSize = UDim2.new(0, 0, 0, 120)
+		return
+	end
+	local lines = {}
+	for _, entry in ipairs(ChatHistory) do
+		table.insert(lines, string.format("[%s] %s: %s", entry.clock or os.date("%H:%M", entry.time or os.time()), entry.user, entry.message))
+	end
+	ChatLogLbl.Text = table.concat(lines, "\n")
+	local h = math.max(126, #lines * 18)
+	ChatLogLbl.Size = UDim2.new(1, -10, 0, h)
+	ChatLog.CanvasSize = UDim2.new(0, 0, 0, h)
+	ChatLog.CanvasPosition = Vector2.new(0, math.max(0, h - ChatLog.AbsoluteSize.Y))
 end
+
+local function AppendChat(author, msg, ts, persist)
+	local entry = {
+		user = tostring(author or "User"),
+		message = tostring(msg or ""),
+		time = tonumber(ts) or os.time(),
+		clock = os.date("%H:%M", tonumber(ts) or os.time())
+	}
+	local k = ChatKey(entry)
+	if ChatSeen[k] then return end
+	ChatSeen[k] = true
+	table.insert(ChatHistory, entry)
+	while #ChatHistory > 100 do
+		local rem = table.remove(ChatHistory, 1)
+		ChatSeen[ChatKey(rem)] = nil
+	end
+	if persist ~= false then SaveChatHistory() end
+	RenderChat()
+end
+
+RenderChat()
 
 local function Fmt(s)
 	s = math.max(0, math.floor(s))
 	return string.format("%02d:%02d", math.floor(s / 60), s % 60)
+end
+
+local function RefreshHoldBar()
+	local ratio = math.clamp((Settings.AimHoldSec - 0.2) / 9.8, 0.06, 1)
+	HoldFill.Size = UDim2.new(ratio, 0, 1, 0)
+	HoldLbl.Text = string.format("🔒 Thanh giữ mục tiêu: %.1fs (tự đổi)", Settings.AimHoldSec)
 end
 
 local function RefreshUI()
@@ -836,9 +891,10 @@ local function RefreshUI()
 		StatusLbl.Text = Settings.Enabled and ("⏳ Còn lại: " .. Fmt(remain)) or ("⏸️ Tạm dừng (" .. Fmt(Settings.Minutes * 60) .. ")")
 	end
 
-	AimBtn.Text = Settings.AimEnabled and "🎯 AIM GẦN NHẤT: BẬT" or "🎯 AIM GẦN NHẤT: TẮT"
+	AimBtn.Text = Settings.AimEnabled and "🎯 AIM GIỮ: BẬT" or "🎯 AIM GIỮ: TẮT"
 	AimBtn.BackgroundColor3 = Settings.AimEnabled and Color3.fromRGB(74, 222, 128) or Color3.fromRGB(34, 68, 52)
 	AimBtn.TextColor3 = Settings.AimEnabled and Color3.fromRGB(15, 30, 22) or Color3.fromRGB(220, 252, 231)
+	RefreshHoldBar()
 
 	EspBtn.Text = Settings.EspEnabled and "🌿 ESP TRÁI & MÁU: BẬT" or "🌿 ESP TRÁI & MÁU: TẮT"
 	EspBtn.BackgroundColor3 = Settings.EspEnabled and Color3.fromRGB(74, 222, 128) or Color3.fromRGB(34, 68, 52)
@@ -852,7 +908,7 @@ local function RefreshUI()
 	HookToggle.BackgroundColor3 = Settings.WebhookEnabled and Color3.fromRGB(74, 222, 128) or Color3.fromRGB(185, 65, 85)
 	HookToggle.TextColor3 = Settings.WebhookEnabled and Color3.fromRGB(15, 30, 22) or Color3.fromRGB(255, 255, 255)
 
-	AdminInfo.Text = (IsAdmin(LocalPlayer.Name) and "✅ Bạn là ADMIN" or "🔒 Thường") .. " | User: " .. LocalPlayer.Name
+	AdminInfo.Text = (IsAdmin(LocalPlayer.Name) and "✅ ADMIN" or "🔒 Thường") .. " | @ngocthaivn8, @rjqkeb, @bacon261120"
 end
 
 TrackConn(MinBox.FocusLost:Connect(function()
@@ -871,11 +927,42 @@ TrackConn(HopNow.MouseButton1Click:Connect(function()
 	if isHopping then StopHop("⏸️ Đã hủy Hop") else StartHop() end
 end))
 
-TrackConn(AimBtn.MouseButton1Click:Connect(function() Settings.AimEnabled = not Settings.AimEnabled; SaveCfg(); RefreshUI() end))
+TrackConn(AimBtn.MouseButton1Click:Connect(function()
+	Settings.AimEnabled = not Settings.AimEnabled
+	LockedPlayer = nil
+	SaveCfg(); RefreshUI()
+end))
+
+local draggingHold = false
+local function UpdateHoldFromX(x)
+	local rel = math.clamp((x - HoldTrack.AbsolutePosition.X) / math.max(1, HoldTrack.AbsoluteSize.X), 0, 1)
+	Settings.AimHoldSec = math.floor((0.2 + rel * 9.8) * 10) / 10
+	LockedAt = os.clock()
+	SaveCfg(); RefreshHoldBar()
+end
+
+TrackConn(HoldTrack.InputBegan:Connect(function(input)
+	if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+		draggingHold = true
+		UpdateHoldFromX(input.Position.X)
+	end
+end))
+TrackConn(UserInputService.InputChanged:Connect(function(input)
+	if draggingHold and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType.Touch) then
+		UpdateHoldFromX(input.Position.X)
+	end
+end))
+TrackConn(UserInputService.InputEnded:Connect(function(input)
+	if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+		draggingHold = false
+	end
+end))
+
 TrackConn(AimRangeBox.FocusLost:Connect(function()
 	local v = tonumber(AimRangeBox.Text)
 	if v then Settings.AimRange = math.clamp(v, 30, 1500); AimRangeBox.Text = tostring(Settings.AimRange); SaveCfg() end
 end))
+
 TrackConn(EspBtn.MouseButton1Click:Connect(function() Settings.EspEnabled = not Settings.EspEnabled; SaveCfg(); RefreshUI() end))
 
 TrackConn(LowFpsBtn.MouseButton1Click:Connect(function()
@@ -898,78 +985,95 @@ TrackConn(UpdateBtn.MouseButton1Click:Connect(function()
 	table.insert(Threads, task.spawn(function()
 		local up = AutoUpdateScript(true)
 		UpdateBtn.Text = up and "✅ ĐÃ UPDATE!" or "🌿 ĐÃ MỚI NHẤT"
-		task.delay(1.6, function() UpdateBtn.Text = "🔄 UPDATE & ANTI-BAN LITE" end)
+		task.delay(1.6, function() UpdateBtn.Text = "🔄 UPDATE SCRIPT" end)
 	end))
 end))
 
-TrackConn(HookBox.FocusLost:Connect(function() Settings.WebhookURL = HookBox.Text; SaveCfg() end))
-TrackConn(ChatApiBox.FocusLost:Connect(function() Settings.ChatEndpoint = ChatApiBox.Text; SaveCfg() end))
-TrackConn(HookToggle.MouseButton1Click:Connect(function() Settings.WebhookEnabled = not Settings.WebhookEnabled; SaveCfg(); RefreshUI() end))
+TrackConn(HookBox.FocusLost:Connect(function()
+	Settings.WebhookURL = NormalizeWebhook(HookBox.Text)
+	HookBox.Text = Settings.WebhookURL
+	SaveCfg()
+end))
+
+TrackConn(ChatApiBox.FocusLost:Connect(function()
+	Settings.ChatEndpoint = string.match(ChatApiBox.Text, "^%s*(.-)%s*$")
+	ChatApiBox.Text = Settings.ChatEndpoint
+	SaveCfg()
+end))
+
+TrackConn(HookToggle.MouseButton1Click:Connect(function()
+	Settings.WebhookURL = NormalizeWebhook(HookBox.Text)
+	Settings.WebhookEnabled = not Settings.WebhookEnabled
+	SaveCfg(); RefreshUI()
+end))
+
 TrackConn(HookTest.MouseButton1Click:Connect(function()
-	Settings.WebhookURL = HookBox.Text; Settings.WebhookEnabled = true; SaveCfg(); RefreshUI()
-	SendWebhook("🌿 DEXOFCTB • Test", "Kết nối OK cho **" .. LocalPlayer.Name .. "**", 0x86EFAC)
+	Settings.WebhookURL = NormalizeWebhook(HookBox.Text)
+	HookBox.Text = Settings.WebhookURL
+	Settings.WebhookEnabled = true
+	SaveCfg(); RefreshUI()
+	table.insert(Threads, task.spawn(function()
+		SendWebhook("🌿 DEXOFCTB • Test", "Webhook hoạt động cho **" .. LocalPlayer.Name .. "**", 0x86EFAC, true)
+	end))
 end))
 
 TrackConn(ChatSend.MouseButton1Click:Connect(function()
 	local msg = ChatInput.Text
 	if msg == "" then return end
 	ChatInput.Text = ""
-	PushChat(LocalPlayer.Name, msg)
+	local ts = os.time()
+	AppendChat(LocalPlayer.Name, msg, ts, true)
 	if Settings.ChatEndpoint ~= "" then
 		table.insert(Threads, task.spawn(function()
 			HttpReq({
 				Url = Settings.ChatEndpoint,
 				Method = "POST",
 				Headers = { ["Content-Type"] = "application/json" },
-				Body = HttpService:JSONEncode({ user = LocalPlayer.Name, message = msg, time = os.time() })
+				Body = HttpService:JSONEncode({ user = LocalPlayer.Name, message = msg, time = ts })
 			})
 		end))
 	end
 end))
 
+-- Merge tin nhắn từ ChatEndpoint mà không xóa lịch sử cũ khi out
 table.insert(Threads, task.spawn(function()
-	local lastSeen = ""
 	while not Destroyed do
 		task.wait(5)
 		if Settings.ChatEndpoint ~= "" then
 			local ok, raw = pcall(function() return game:HttpGet(Settings.ChatEndpoint) end)
-			if ok and type(raw) == "string" and raw ~= lastSeen then
-				lastSeen = raw
+			if ok and type(raw) == "string" then
 				local ok2, arr = pcall(function() return HttpService:JSONDecode(raw) end)
 				if ok2 and type(arr) == "table" then
-					table.clear(chatLines)
+					local changed = false
 					for _, item in ipairs(arr) do
 						if type(item) == "table" and item.message then
-							PushChat(tostring(item.user or "User"), tostring(item.message))
+							local entry = {
+								user = tostring(item.user or "User"),
+								message = tostring(item.message),
+								time = tonumber(item.time) or os.time()
+							}
+							local k = ChatKey(entry)
+							if not ChatSeen[k] then
+								AppendChat(entry.user, entry.message, entry.time, false)
+								changed = true
+							end
 						end
 					end
+					if changed then SaveChatHistory() end
 				end
 			end
 		end
 	end
 end))
 
-TrackConn(GrantAdminBtn.MouseButton1Click:Connect(function()
-	if not IsAdmin(LocalPlayer.Name) then ShowBanner("Chỉ Admin mới cấp được!"); return end
-	local target = string.lower(string.gsub(AdminTargetBox.Text, "^@", ""))
-	if target == "" then return end
-	Admins[target] = true; SaveAdmins()
-	ShowBanner("Đã cấp Admin cho @" .. target)
-end))
-
-TrackConn(RevokeAdminBtn.MouseButton1Click:Connect(function()
-	if not IsAdmin(LocalPlayer.Name) then ShowBanner("Chỉ Admin mới xóa được!"); return end
-	local target = string.lower(string.gsub(AdminTargetBox.Text, "^@", ""))
-	if target == "" then return end
-	Admins[target] = nil; SaveAdmins()
-	ShowBanner("Đã xóa Admin @" .. target)
-end))
-
 TrackConn(SendNoticeBtn.MouseButton1Click:Connect(function()
 	if not IsAdmin(LocalPlayer.Name) then ShowBanner("Chỉ Admin mới gửi được!"); return end
 	local msg = AdminMsgBox.Text ~= "" and AdminMsgBox.Text or "Thông báo hệ thống"
 	ShowBanner(msg)
-	SendWebhook("👑 DEXOFCTB • Admin", "**@" .. LocalPlayer.Name .. ":** " .. msg, 0x86EFAC)
+	AppendChat("ADMIN @" .. LocalPlayer.Name, msg, os.time(), true)
+	table.insert(Threads, task.spawn(function()
+		SendWebhook("👑 DEXOFCTB • Admin", "**@" .. LocalPlayer.Name .. ":** " .. msg, 0x86EFAC)
+	end))
 end))
 
 TrackConn(CopyInviteBtn.MouseButton1Click:Connect(function()
@@ -979,11 +1083,11 @@ TrackConn(CopyInviteBtn.MouseButton1Click:Connect(function()
 end))
 
 TrackConn(MiniBtn.MouseButton1Click:Connect(function() Root.Visible = false; CircleToggle.Visible = true end))
-TrackConn(CircleToggle.MouseButton1Click:Connect(function() CircleToggle.Visible = false; Root.Position = UDim2.new(0.5, -230, 0.5, -136); Root.Visible = true end))
+TrackConn(CircleToggle.MouseButton1Click:Connect(function() CircleToggle.Visible = false; Root.Position = UDim2.new(0.5, -232, 0.5, -138); Root.Visible = true end))
 
 TrackConn(TeleportService.TeleportInitFailed:Connect(function()
 	queued = false
-	if StatusLbl then StatusLbl.Text = "⚠️ Teleport lỗi, sẽ thử lại..." end
+	if StatusLbl then StatusLbl.Text = "⚠️ Teleport lỗi, đổi server khác..." end
 end))
 
 RefreshUI()
