@@ -1,0 +1,10 @@
+[
+  {
+    "name": "roblox_public",
+    "url": "https://games.roblox.com/v1/games/{placeId}/servers/Public?sortOrder={sortOrder}&limit=100{cursor}",
+    "enabled": true,
+    "score": 100,
+    "fails": 0,
+    "cooldownUntil": 0
+  }
+]
