@@ -1,0 +1,1425 @@
+-- DEX HUB • Blox Fruits 3-Sea Hopper & Market Hub (Redz-Style, Multi-Endpoint Hunt Scan, DEX Logo, Extras)
+local Players = game:GetService("Players")
+local TeleportService = game:GetService("TeleportService")
+local HttpService = game:GetService("HttpService")
+local RunService = game:GetService("RunService")
+local UserInputService = game:GetService("UserInputService")
+local Lighting = game:GetService("Lighting")
+
+local LocalPlayer = Players.LocalPlayer
+local PlayerGui = LocalPlayer:WaitForChild("PlayerGui")
+
+local SAVE_FILE = "DexHub_Config.json"
+local CUSTOM_IMG_FILE = "DexHub_Avatar.png"
+
+local Themes = {
+	RedzRed = Color3.fromRGB(239, 68, 68),
+	NeonGreen = Color3.fromRGB(34, 197, 94),
+	CyberPurple = Color3.fromRGB(168, 85, 247),
+	HoloCyan = Color3.fromRGB(34, 211, 238),
+	SolarGold = Color3.fromRGB(250, 204, 21),
+}
+local ThemeOrder = { "RedzRed", "NeonGreen", "CyberPurple", "HoloCyan", "SolarGold" }
+
+local Config = {
+	SeaPlaces = {
+		["Sea 1"] = game.PlaceId,
+		["Sea 2"] = game.PlaceId,
+		["Sea 3"] = game.PlaceId,
+	},
+	SelectedSea = "Sea 3",
+	HopMinutes = 5,
+	AutoHop = false,
+	ShowHud = true,
+	FixLag = false,
+	UltraPotato = false,
+	AntiAfk = true,
+	AutoRejoin = true,
+	Theme = "RedzRed",
+
+	FilterFullMoon = true,
+	FilterLevi = true,
+	FilterNear4H = true,
+	FilterHasFruit = true,
+
+	MarketApiUrl = "",
+	WebhookUrl = "",
+	ImageInput = "rbxassetid://6031075938",
+	BannerImageId = "rbxassetid://6031075938",
+}
+
+local function NormalizeImageInput(raw)
+	local s = tostring(raw or ""):match("^%s*(.-)%s*$")
+	if s == "" then return "rbxassetid://6031075938" end
+	if s:match("^%d+$") then return "rbxassetid://" .. s end
+	if s:match("^rbxassetid://") or s:match("^rbxthumb://") then return s end
+	if s:match("^https?://") and getcustomasset and writefile then
+		local ok = pcall(function()
+			local body = game:HttpGet(s)
+			if body and #body > 100 then writefile(CUSTOM_IMG_FILE, body) end
+		end)
+		if ok and isfile and isfile(CUSTOM_IMG_FILE) then
+			local assetOk, asset = pcall(getcustomasset, CUSTOM_IMG_FILE)
+			if assetOk and asset then return asset end
+		end
+	end
+	return s
+end
+
+local function SaveConfig()
+	pcall(function()
+		if writefile then
+			writefile(SAVE_FILE, HttpService:JSONEncode({
+				SelectedSea = Config.SelectedSea ~= "Sea 4" and Config.SelectedSea or "Sea 3",
+				HopMinutes = Config.HopMinutes,
+				AutoHop = Config.AutoHop,
+				ShowHud = Config.ShowHud,
+				FixLag = Config.FixLag,
+				UltraPotato = Config.UltraPotato,
+				AntiAfk = Config.AntiAfk,
+				AutoRejoin = Config.AutoRejoin,
+				Theme = Config.Theme,
+				FilterFullMoon = Config.FilterFullMoon,
+				FilterLevi = Config.FilterLevi,
+				FilterNear4H = Config.FilterNear4H,
+				FilterHasFruit = Config.FilterHasFruit,
+				MarketApiUrl = Config.MarketApiUrl,
+				WebhookUrl = Config.WebhookUrl,
+				ImageInput = Config.ImageInput,
+			}))
+		end
+	end)
+end
+
+local function LoadConfig()
+	pcall(function()
+		if isfile and readfile and isfile(SAVE_FILE) then
+			local data = HttpService:JSONDecode(readfile(SAVE_FILE))
+			if type(data) == "table" then
+				for k, v in pairs(data) do
+					if Config[k] ~= nil then Config[k] = v end
+				end
+				if Config.SelectedSea == "Sea 4" then Config.SelectedSea = "Sea 3" end
+				if not Themes[Config.Theme] then Config.Theme = "RedzRed" end
+			end
+		end
+	end)
+	Config.BannerImageId = NormalizeImageInput(Config.ImageInput)
+end
+
+LoadConfig()
+
+local State = {
+	RemainingSeconds = math.max(6, (tonumber(Config.HopMinutes) or 5) * 60),
+	IsHopping = false,
+	IsScanning = false,
+	ScanToken = 0,
+	VisitedJobs = { [tostring(game.JobId)] = true },
+	ScannedServers = {},
+}
+
+-- ==========================================
+-- ANTI AFK + AUTO REJOIN (TÍNH NĂNG MỚI)
+-- ==========================================
+LocalPlayer.Idled:Connect(function()
+	if not Config.AntiAfk then return end
+	pcall(function()
+		local vu = game:GetService("VirtualUser")
+		vu:CaptureController()
+		vu:ClickButton2(Vector2.new())
+	end)
+end)
+
+-- ==========================================
+-- GRAPHICS OPTIMIZER (FPS + ULTRA)
+-- ==========================================
+local GraphicsConn = nil
+local function ApplyGraphicsMode(fixLag, ultraPotato)
+	Config.FixLag = fixLag
+	Config.UltraPotato = ultraPotato
+
+	if not fixLag and not ultraPotato then
+		if GraphicsConn then GraphicsConn:Disconnect(); GraphicsConn = nil end
+		return
+	end
+
+	pcall(function()
+		settings().Rendering.QualityLevel = Enum.QualityLevel.Level01
+		UserSettings():GetService("UserGameSettings").SavedQualityLevel = Enum.SavedQualityLevel.QualityLevel1
+	end)
+
+	pcall(function()
+		Lighting.GlobalShadows = false
+		Lighting.FogEnd = ultraPotato and 250 or 1e9
+		Lighting.Brightness = ultraPotato and 0 or 1
+		Lighting.EnvironmentSpecularScale = 0
+		Lighting.EnvironmentDiffuseScale = 0
+		for _, v in ipairs(Lighting:GetChildren()) do
+			if v:IsA("PostEffect") or v:IsA("Atmosphere") or v:IsA("Sky") then
+				if ultraPotato or not v:IsA("Sky") then v:Destroy() end
+			end
+		end
+	end)
+
+	if ultraPotato then
+		pcall(function()
+			local terrain = workspace:FindFirstChildOfClass("Terrain")
+			if terrain then
+				terrain.WaterWaveSize = 0
+				terrain.WaterWaveSpeed = 0
+				terrain.WaterReflectance = 0
+				terrain.WaterTransparency = 1
+			end
+		end)
+	end
+
+	local function StripObj(obj)
+		pcall(function()
+			if obj:IsA("BasePart") then
+				obj.Material = Enum.Material.SmoothPlastic
+				obj.Reflectance = 0
+				obj.CastShadow = false
+			elseif obj:IsA("ParticleEmitter") or obj:IsA("Trail") or obj:IsA("Beam") or obj:IsA("Fire") or obj:IsA("Smoke") or obj:IsA("Sparkles") then
+				obj.Enabled = false
+			elseif obj:IsA("Decal") or obj:IsA("Texture") then
+				obj.Transparency = 1
+			elseif obj:IsA("MeshPart") then
+				obj.TextureID = ""
+			elseif ultraPotato and (obj:IsA("Clothing") or obj:IsA("SurfaceAppearance")) then
+				obj:Destroy()
+			end
+		end)
+	end
+
+	task.spawn(function()
+		local all = workspace:GetDescendants()
+		local step = ultraPotato and 600 or 350
+		for i = 1, #all do
+			StripObj(all[i])
+			if i % step == 0 then RunService.Heartbeat:Wait() end
+		end
+	end)
+
+	if not GraphicsConn then
+		GraphicsConn = workspace.DescendantAdded:Connect(StripObj)
+	end
+end
+
+if Config.FixLag or Config.UltraPotato then
+	task.defer(function() ApplyGraphicsMode(Config.FixLag, Config.UltraPotato) end)
+end
+
+-- ==========================================
+-- WEBHOOK
+-- ==========================================
+local function GetRequestFn()
+	if typeof(request) == "function" then return request end
+	if syn and typeof(syn.request) == "function" then return syn.request end
+	if http and typeof(http.request) == "function" then return http.request end
+	if http_request and typeof(http_request) == "function" then return http_request end
+	return nil
+end
+
+local function SendWebhook(status, targetJobId, reason)
+	local url = (Config.WebhookUrl or ""):gsub("%s+", "")
+	if url == "" then return end
+	local req = GetRequestFn()
+	local isOk = (status == "SUCCESS")
+	local payload = HttpService:JSONEncode({
+		embeds = {{
+			title = isOk and "DEX HUB • Đổi Server Thành Công" or "DEX HUB • Đổi Server Thất Bại",
+			color = isOk and 0x22C55E or 0xEF4444,
+			fields = {
+				{ name = "Người chơi", value = LocalPlayer.Name, inline = true },
+				{ name = "Sea", value = tostring(Config.SelectedSea), inline = true },
+				{ name = "Trạng thái", value = isOk and "Thành công" or "Thất bại", inline = true },
+				{ name = "JobId cũ", value = "`" .. tostring(game.JobId) .. "`", inline = false },
+				{ name = "JobId đích", value = "`" .. tostring(targetJobId or "Random") .. "`", inline = false },
+				{ name = "Chi tiết", value = tostring(reason or ""), inline = false },
+			},
+			timestamp = os.date("!%Y-%m-%dT%H:%M:%SZ"),
+		}}
+	})
+	pcall(function()
+		if req then
+			req({ Url = url, Method = "POST", Headers = { ["Content-Type"] = "application/json" }, Body = payload })
+		elseif HttpService.PostAsync then
+			HttpService:PostAsync(url, payload, Enum.HttpContentType.ApplicationJson)
+		end
+	end)
+end
+
+-- ==========================================
+-- UI HELPERS
+-- ==========================================
+local function Corner(parent, r)
+	local c = Instance.new("UICorner")
+	c.CornerRadius = UDim.new(0, r or 8)
+	c.Parent = parent
+	return c
+end
+
+local function Stroke(parent, color, t, tr)
+	local s = Instance.new("UIStroke")
+	s.Color = color
+	s.Thickness = t or 1
+	s.Transparency = tr or 0.25
+	s.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+	s.Parent = parent
+	return s
+end
+
+local function StyleBox(box, textColor, placeholder, textSize)
+	box.BackgroundColor3 = Color3.fromRGB(16, 16, 20)
+	box.BackgroundTransparency = 0.15
+	box.TextColor3 = textColor or Color3.fromRGB(245, 245, 250)
+	box.PlaceholderText = placeholder or ""
+	box.PlaceholderColor3 = Color3.fromRGB(120, 122, 134)
+	box.Font = Enum.Font.Code
+	box.TextSize = textSize or 11
+	box.ClearTextOnFocus = false
+	box.TextTruncate = Enum.TextTruncate.AtEnd
+	box.TextXAlignment = Enum.TextXAlignment.Left
+	box.ClipsDescendants = true
+	Corner(box, 6)
+	local pad = Instance.new("UIPadding")
+	pad.PaddingLeft = UDim.new(0, 8)
+	pad.PaddingRight = UDim.new(0, 8)
+	pad.Parent = box
+end
+
+local function MakeDraggable(handle, target)
+	local dragging, dragStart, startPos = false, nil, nil
+	handle.InputBegan:Connect(function(input)
+		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType.Touch then
+			dragging = true
+			dragStart = input.Position
+			startPos = target.Position
+		end
+	end)
+	UserInputService.InputChanged:Connect(function(input)
+		if dragging and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType.Touch) then
+			local delta = input.Position - dragStart
+			target.Position = UDim2.new(
+				startPos.X.Scale, startPos.X.Offset + delta.X,
+				startPos.Y.Scale, startPos.Y.Offset + delta.Y
+			)
+		end
+	end)
+	UserInputService.InputEnded:Connect(function(input)
+		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType.Touch then
+			dragging = false
+		end
+	end)
+end
+
+local function FormatTime(sec)
+	sec = math.max(0, math.floor(sec))
+	local h = math.floor(sec / 3600)
+	local m = math.floor((sec % 3600) / 60)
+	local s = sec % 60
+	if h > 0 then return string.format("%02d:%02d:%02d", h, m, s) end
+	return string.format("%02d:%02d", m, s)
+end
+
+if PlayerGui:FindFirstChild("DexHub_UI") then PlayerGui.DexHub_UI:Destroy() end
+
+local ScreenGui = Instance.new("ScreenGui")
+ScreenGui.Name = "DexHub_UI"
+ScreenGui.ResetOnSpawn = false
+ScreenGui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+ScreenGui.DisplayOrder = 999
+ScreenGui.Parent = PlayerGui
+
+local AccentStrokes, AccentTexts, AccentBars, ImageLabels = {}, {}, {}, {}
+local function RegisterAccentStroke(s) table.insert(AccentStrokes, s) end
+local function RegisterAccentText(t) table.insert(AccentTexts, t) end
+local function RegisterAccentBar(b) table.insert(AccentBars, b) end
+local function RegisterImage(img)
+	table.insert(ImageLabels, img)
+	img.Image = Config.BannerImageId
+	img.ScaleType = Enum.ScaleType.Crop
+end
+
+-- ==========================================
+-- FLOATING HUD
+-- ==========================================
+local HudFrame = Instance.new("Frame")
+HudFrame.Size = UDim2.new(0, 174, 0, 40)
+HudFrame.Position = UDim2.new(0.5, -87, 0, 8)
+HudFrame.BackgroundColor3 = Color3.fromRGB(13, 13, 16)
+HudFrame.BackgroundTransparency = 0.18
+HudFrame.Visible = Config.ShowHud
+HudFrame.Parent = ScreenGui
+Corner(HudFrame, 10)
+RegisterAccentStroke(Stroke(HudFrame, Themes[Config.Theme], 1.2, 0.25))
+
+local HudIcon = Instance.new("ImageLabel")
+HudIcon.Size = UDim2.new(0, 26, 0, 26)
+HudIcon.Position = UDim2.new(0, 7, 0.5, -13)
+HudIcon.BackgroundTransparency = 1
+HudIcon.Parent = HudFrame
+Corner(HudIcon, 999)
+RegisterImage(HudIcon)
+
+local HudBadge = Instance.new("TextLabel")
+HudBadge.Size = UDim2.new(1, -42, 0, 12)
+HudBadge.Position = UDim2.new(0, 40, 0, 4)
+HudBadge.BackgroundTransparency = 1
+HudBadge.Text = Config.AutoHop and ("DEX • " .. Config.SelectedSea) or "DEX HUB"
+HudBadge.TextColor3 = Themes[Config.Theme]
+HudBadge.Font = Enum.Font.GothamBold
+HudBadge.TextSize = 9
+HudBadge.TextXAlignment = Enum.TextXAlignment.Left
+HudBadge.Parent = HudFrame
+RegisterAccentText(HudBadge)
+
+local HudTimer = Instance.new("TextLabel")
+HudTimer.Size = UDim2.new(1, -42, 0, 20)
+HudTimer.Position = UDim2.new(0, 40, 0, 16)
+HudTimer.BackgroundTransparency = 1
+HudTimer.Text = FormatTime(State.RemainingSeconds)
+HudTimer.TextColor3 = Color3.fromRGB(255, 255, 255)
+HudTimer.Font = Enum.Font.Code
+HudTimer.TextSize = 14
+HudTimer.TextXAlignment = Enum.TextXAlignment.Left
+HudTimer.Parent = HudFrame
+MakeDraggable(HudFrame, HudFrame)
+
+-- ==========================================
+-- LOGO TRÒN CÓ CHỮ DEX
+-- ==========================================
+local ToggleCircleBtn = Instance.new("ImageButton")
+ToggleCircleBtn.Name = "DexHubToggleCircle"
+ToggleCircleBtn.Size = UDim2.new(0, 52, 0, 52)
+ToggleCircleBtn.Position = UDim2.new(0, 12, 0.5, -26)
+ToggleCircleBtn.BackgroundColor3 = Color3.fromRGB(13, 13, 16)
+ToggleCircleBtn.BackgroundTransparency = 0.08
+ToggleCircleBtn.AutoButtonColor = false
+ToggleCircleBtn.Active = true
+ToggleCircleBtn.ZIndex = 30
+ToggleCircleBtn.Parent = ScreenGui
+Corner(ToggleCircleBtn, 999)
+RegisterAccentStroke(Stroke(ToggleCircleBtn, Themes[Config.Theme], 2, 0.1))
+RegisterImage(ToggleCircleBtn)
+
+local LogoShade = Instance.new("Frame")
+LogoShade.Size = UDim2.new(1, 0, 0.46, 0)
+LogoShade.Position = UDim2.new(0, 0, 0.54, 0)
+LogoShade.BackgroundColor3 = Color3.fromRGB(0, 0, 0)
+LogoShade.BackgroundTransparency = 0.35
+LogoShade.BorderSizePixel = 0
+LogoShade.ZIndex = 31
+LogoShade.Parent = ToggleCircleBtn
+
+local LogoDexText = Instance.new("TextLabel")
+LogoDexText.Size = UDim2.new(1, 0, 0.44, 0)
+LogoDexText.Position = UDim2.new(0, 0, 0.55, 0)
+LogoDexText.BackgroundTransparency = 1
+LogoDexText.Text = "DEX"
+LogoDexText.TextColor3 = Themes[Config.Theme]
+LogoDexText.Font = Enum.Font.GothamBlack
+LogoDexText.TextSize = 11
+LogoDexText.ZIndex = 32
+LogoDexText.Parent = ToggleCircleBtn
+RegisterAccentText(LogoDexText)
+
+-- ==========================================
+-- REDZ-STYLE WINDOW (DEX HUB) — 464 x 280
+-- ==========================================
+local Main = Instance.new("Frame")
+Main.Name = "DexHubRedzWindow"
+Main.Size = UDim2.new(0, 464, 0, 280)
+Main.Position = UDim2.new(0.5, -232, 0.5, -140)
+Main.BackgroundColor3 = Color3.fromRGB(13, 13, 16)
+Main.BackgroundTransparency = 0.1
+Main.ClipsDescendants = true
+Main.Visible = true
+Main.ZIndex = 10
+Main.Parent = ScreenGui
+Corner(Main, 10)
+RegisterAccentStroke(Stroke(Main, Themes[Config.Theme], 1.3, 0.2))
+
+local TopBar = Instance.new("Frame")
+TopBar.Size = UDim2.new(1, 0, 0, 36)
+TopBar.Position = UDim2.new(0, 0, 0, 0)
+TopBar.BackgroundColor3 = Color3.fromRGB(18, 18, 22)
+TopBar.BackgroundTransparency = 0.05
+TopBar.BorderSizePixel = 0
+TopBar.Parent = Main
+MakeDraggable(TopBar, Main)
+
+local TopLine = Instance.new("Frame")
+TopLine.Size = UDim2.new(1, 0, 0, 2)
+TopLine.Position = UDim2.new(0, 0, 1, -2)
+TopLine.BackgroundColor3 = Themes[Config.Theme]
+TopLine.BorderSizePixel = 0
+TopLine.Parent = TopBar
+RegisterAccentBar(TopLine)
+
+local TopAvatar = Instance.new("ImageLabel")
+TopAvatar.Size = UDim2.new(0, 22, 0, 22)
+TopAvatar.Position = UDim2.new(0, 10, 0.5, -11)
+TopAvatar.BackgroundTransparency = 1
+TopAvatar.Parent = TopBar
+Corner(TopAvatar, 999)
+RegisterImage(TopAvatar)
+
+local BrandTitle = Instance.new("TextLabel")
+BrandTitle.Size = UDim2.new(0, 82, 1, 0)
+BrandTitle.Position = UDim2.new(0, 38, 0, 0)
+BrandTitle.BackgroundTransparency = 1
+BrandTitle.Text = "DEX HUB"
+BrandTitle.TextColor3 = Color3.fromRGB(255, 255, 255)
+BrandTitle.Font = Enum.Font.GothamBlack
+BrandTitle.TextSize = 13
+BrandTitle.TextXAlignment = Enum.TextXAlignment.Left
+BrandTitle.Parent = TopBar
+
+local BrandTag = Instance.new("TextLabel")
+BrandTag.Size = UDim2.new(0, 56, 0, 18)
+BrandTag.Position = UDim2.new(0, 106, 0.5, -9)
+BrandTag.BackgroundColor3 = Themes[Config.Theme]
+BrandTag.BackgroundTransparency = 0.8
+BrandTag.Text = "3 SEA"
+BrandTag.TextColor3 = Themes[Config.Theme]
+BrandTag.Font = Enum.Font.GothamBold
+BrandTag.TextSize = 9
+BrandTag.Parent = TopBar
+Corner(BrandTag, 5)
+RegisterAccentText(BrandTag)
+
+local FixBtn = Instance.new("TextButton")
+FixBtn.Size = UDim2.new(0, 44, 0, 22)
+FixBtn.Position = UDim2.new(1, -130, 0.5, -11)
+FixBtn.BackgroundColor3 = Config.FixLag and Themes[Config.Theme] or Color3.fromRGB(26, 26, 32)
+FixBtn.Text = "FPS"
+FixBtn.TextColor3 = Config.FixLag and Color3.fromRGB(10, 10, 12) or Color3.fromRGB(225, 225, 235)
+FixBtn.Font = Enum.Font.GothamBold
+FixBtn.TextSize = 9
+FixBtn.Parent = TopBar
+Corner(FixBtn, 6)
+
+local PotatoBtn = Instance.new("TextButton")
+PotatoBtn.Size = UDim2.new(0, 48, 0, 22)
+PotatoBtn.Position = UDim2.new(1, -82, 0.5, -11)
+PotatoBtn.BackgroundColor3 = Config.UltraPotato and Color3.fromRGB(250, 204, 21) or Color3.fromRGB(26, 26, 32)
+PotatoBtn.Text = "ULTRA"
+PotatoBtn.TextColor3 = Config.UltraPotato and Color3.fromRGB(10, 10, 12) or Color3.fromRGB(225, 225, 235)
+PotatoBtn.Font = Enum.Font.GothamBold
+PotatoBtn.TextSize = 9
+PotatoBtn.Parent = TopBar
+Corner(PotatoBtn, 6)
+
+local CloseBtn = Instance.new("TextButton")
+CloseBtn.Size = UDim2.new(0, 24, 0, 22)
+CloseBtn.Position = UDim2.new(1, -30, 0.5, -11)
+CloseBtn.BackgroundColor3 = Color3.fromRGB(48, 16, 22)
+CloseBtn.Text = "✕"
+CloseBtn.TextColor3 = Color3.fromRGB(248, 113, 113)
+CloseBtn.Font = Enum.Font.GothamBold
+CloseBtn.TextSize = 11
+CloseBtn.Parent = TopBar
+Corner(CloseBtn, 6)
+
+local LeftTabRail = Instance.new("Frame")
+LeftTabRail.Size = UDim2.new(0, 120, 1, -36)
+LeftTabRail.Position = UDim2.new(0, 0, 0, 36)
+LeftTabRail.BackgroundColor3 = Color3.fromRGB(16, 16, 20)
+LeftTabRail.BackgroundTransparency = 0.1
+LeftTabRail.BorderSizePixel = 0
+LeftTabRail.Parent = Main
+
+local Divider = Instance.new("Frame")
+Divider.Size = UDim2.new(0, 1, 1, -36)
+Divider.Position = UDim2.new(0, 120, 0, 36)
+Divider.BackgroundColor3 = Color3.fromRGB(36, 36, 44)
+Divider.BorderSizePixel = 0
+Divider.Parent = Main
+
+local TabDefs = {
+	{ "HOP", "Main Hop", "DEX • AUTO HOP & 3 SEA" },
+	{ "HUNT", "Hunt 4H/Levi", "DEX • FULL MOON / LEVI / TRÁI" },
+	{ "EXT", "Extras", "DEX • ANTI AFK / REJOIN / PING" },
+	{ "MKT", "Market", "DEX • MARKET / JOBID / WH" },
+	{ "CFG", "Settings", "DEX • THEME / ẢNH / LƯU" },
+}
+local TabBtns, TabIndicators, Pages = {}, {}, {}
+
+local ContentHost = Instance.new("Frame")
+ContentHost.Size = UDim2.new(1, -133, 1, -46)
+ContentHost.Position = UDim2.new(0, 127, 0, 41)
+ContentHost.BackgroundTransparency = 1
+ContentHost.Parent = Main
+
+local SectionHeader = Instance.new("TextLabel")
+SectionHeader.Size = UDim2.new(1, 0, 0, 20)
+SectionHeader.Position = UDim2.new(0, 0, 0, 0)
+SectionHeader.BackgroundTransparency = 1
+SectionHeader.Text = "DEX • AUTO HOP & 3 SEA"
+SectionHeader.TextColor3 = Themes[Config.Theme]
+SectionHeader.Font = Enum.Font.GothamBold
+SectionHeader.TextSize = 11
+SectionHeader.TextXAlignment = Enum.TextXAlignment.Left
+SectionHeader.Parent = ContentHost
+RegisterAccentText(SectionHeader)
+
+for i, td in ipairs(TabDefs) do
+	local key, label, headText = td[1], td[2], td[3]
+	local b = Instance.new("TextButton")
+	b.Size = UDim2.new(1, -10, 0, 36)
+	b.Position = UDim2.new(0, 5, 0, 8 + (i - 1) * 44)
+	b.BackgroundColor3 = (i == 1) and Color3.fromRGB(28, 28, 36) or Color3.fromRGB(16, 16, 20)
+	b.BackgroundTransparency = (i == 1) and 0.1 or 0.5
+	b.Text = label
+	b.TextColor3 = (i == 1) and Color3.fromRGB(255, 255, 255) or Color3.fromRGB(165, 168, 182)
+	b.Font = Enum.Font.GothamBold
+	b.TextSize = 10
+	b.TextXAlignment = Enum.TextXAlignment.Left
+	b.Parent = LeftTabRail
+	Corner(b, 7)
+	local pad = Instance.new("UIPadding")
+	pad.PaddingLeft = UDim.new(0, 11)
+	pad.Parent = b
+
+	local bar = Instance.new("Frame")
+	bar.Size = UDim2.new(0, 3, 0, 20)
+	bar.Position = UDim2.new(0, 0, 0.5, -10)
+	bar.BackgroundColor3 = Themes[Config.Theme]
+	bar.Visible = (i == 1)
+	bar.Parent = b
+	Corner(bar, 2)
+	RegisterAccentBar(bar)
+
+	local p = Instance.new("Frame")
+	p.Size = UDim2.new(1, 0, 1, -24)
+	p.Position = UDim2.new(0, 0, 0, 24)
+	p.BackgroundTransparency = 1
+	p.Visible = (i == 1)
+	p.Parent = ContentHost
+
+	TabBtns[key], TabIndicators[key], Pages[key] = b, bar, p
+	b.MouseButton1Click:Connect(function()
+		SectionHeader.Text = headText
+		for k, pg in pairs(Pages) do
+			local active = (k == key)
+			pg.Visible = active
+			TabIndicators[k].Visible = active
+			TabBtns[k].BackgroundColor3 = active and Color3.fromRGB(28, 28, 36) or Color3.fromRGB(16, 16, 20)
+			TabBtns[k].BackgroundTransparency = active and 0.1 or 0.5
+			TabBtns[k].TextColor3 = active and Color3.fromRGB(255, 255, 255) or Color3.fromRGB(165, 168, 182)
+		end
+	end)
+end
+
+-- ==========================================
+-- PAGE 1: MAIN HOP (3 SEA)
+-- ==========================================
+local TimeInput = Instance.new("TextBox")
+TimeInput.Size = UDim2.new(0.42, -4, 0, 40)
+TimeInput.Position = UDim2.new(0, 0, 0, 0)
+TimeInput.Text = tostring(Config.HopMinutes)
+TimeInput.Parent = Pages.HOP
+StyleBox(TimeInput, Themes[Config.Theme], "Phút (vd: 5)", 13)
+RegisterAccentText(TimeInput)
+
+local AutoBtn = Instance.new("TextButton")
+AutoBtn.Size = UDim2.new(0.36, -4, 0, 40)
+AutoBtn.Position = UDim2.new(0.42, 4, 0, 0)
+AutoBtn.BackgroundColor3 = Config.AutoHop and Themes[Config.Theme] or Color3.fromRGB(24, 24, 30)
+AutoBtn.Text = Config.AutoHop and "AUTO: ON" or "AUTO: OFF"
+AutoBtn.TextColor3 = Config.AutoHop and Color3.fromRGB(10, 10, 12) or Color3.fromRGB(235, 235, 245)
+AutoBtn.Font = Enum.Font.GothamBold
+AutoBtn.TextSize = 10
+AutoBtn.Parent = Pages.HOP
+Corner(AutoBtn, 7)
+
+local HudBtn = Instance.new("TextButton")
+HudBtn.Size = UDim2.new(0.22, -4, 0, 40)
+HudBtn.Position = UDim2.new(0.78, 4, 0, 0)
+HudBtn.BackgroundColor3 = Color3.fromRGB(24, 24, 30)
+HudBtn.Text = Config.ShowHud and "HUD" or "OFF"
+HudBtn.TextColor3 = Themes[Config.Theme]
+HudBtn.Font = Enum.Font.GothamBold
+HudBtn.TextSize = 10
+HudBtn.Parent = Pages.HOP
+Corner(HudBtn, 7)
+RegisterAccentText(HudBtn)
+
+local seaButtons = {}
+for i = 1, 3 do
+	local name = "Sea " .. i
+	local b = Instance.new("TextButton")
+	b.Size = UDim2.new(0.333, -5, 0, 50)
+	b.Position = UDim2.new((i - 1) * 0.333, (i > 1 and 5 or 0), 0, 46)
+	b.BackgroundColor3 = (Config.SelectedSea == name) and Themes[Config.Theme] or Color3.fromRGB(22, 22, 28)
+	b.Text = name
+	b.TextColor3 = (Config.SelectedSea == name) and Color3.fromRGB(10, 10, 12) or Color3.fromRGB(235, 235, 245)
+	b.Font = Enum.Font.GothamBold
+	b.TextSize = 11
+	b.Parent = Pages.HOP
+	Corner(b, 8)
+	seaButtons[name] = b
+	b.MouseButton1Click:Connect(function()
+		Config.SelectedSea = name
+		for k, btn in pairs(seaButtons) do
+			local sel = (k == name)
+			btn.BackgroundColor3 = sel and Themes[Config.Theme] or Color3.fromRGB(22, 22, 28)
+			btn.TextColor3 = sel and Color3.fromRGB(10, 10, 12) or Color3.fromRGB(235, 235, 245)
+		end
+		SaveConfig()
+	end)
+end
+
+local HopNowBtn = Instance.new("TextButton")
+HopNowBtn.Size = UDim2.new(1, 0, 0, 68)
+HopNowBtn.Position = UDim2.new(0, 0, 0, 104)
+HopNowBtn.BackgroundColor3 = Themes[Config.Theme]
+HopNowBtn.Text = "ĐỔI SERVER NGAY"
+HopNowBtn.TextColor3 = Color3.fromRGB(10, 10, 12)
+HopNowBtn.Font = Enum.Font.GothamBlack
+HopNowBtn.TextSize = 13
+HopNowBtn.Parent = Pages.HOP
+Corner(HopNowBtn, 9)
+RegisterAccentBar(HopNowBtn)
+
+-- ==========================================
+-- PAGE 2: HUNT MOON / LEVI / 4H / TRÁI (FIX LOAD)
+-- ==========================================
+local filterDefs = {
+	{ "MOON", "FilterFullMoon", 0 },
+	{ "LEVI", "FilterLevi", 0.25 },
+	{ "4H", "FilterNear4H", 0.5 },
+	{ "TRÁI", "FilterHasFruit", 0.75 },
+}
+for _, fd in ipairs(filterDefs) do
+	local text, key, x = fd[1], fd[2], fd[3]
+	local b = Instance.new("TextButton")
+	b.Size = UDim2.new(0.25, -4, 0, 32)
+	b.Position = UDim2.new(x, x > 0 and 4 or 0, 0, 0)
+	b.BackgroundColor3 = Config[key] and Themes[Config.Theme] or Color3.fromRGB(24, 24, 30)
+	b.Text = (Config[key] and "✔ " or "✖ ") .. text
+	b.TextColor3 = Config[key] and Color3.fromRGB(10, 10, 12) or Color3.fromRGB(215, 218, 230)
+	b.Font = Enum.Font.GothamBold
+	b.TextSize = 9
+	b.Parent = Pages.HUNT
+	Corner(b, 7)
+	b.MouseButton1Click:Connect(function()
+		Config[key] = not Config[key]
+		b.BackgroundColor3 = Config[key] and Themes[Config.Theme] or Color3.fromRGB(24, 24, 30)
+		b.Text = (Config[key] and "✔ " or "✖ ") .. text
+		b.TextColor3 = Config[key] and Color3.fromRGB(10, 10, 12) or Color3.fromRGB(215, 218, 230)
+		SaveConfig()
+	end)
+end
+
+local ScanBtn = Instance.new("TextButton")
+ScanBtn.Size = UDim2.new(0.76, -4, 0, 32)
+ScanBtn.Position = UDim2.new(0, 0, 0, 38)
+ScanBtn.BackgroundColor3 = Themes[Config.Theme]
+ScanBtn.Text = "QUÉT SERVER + TRÁI"
+ScanBtn.TextColor3 = Color3.fromRGB(10, 10, 12)
+ScanBtn.Font = Enum.Font.GothamBold
+ScanBtn.TextSize = 10
+ScanBtn.Parent = Pages.HUNT
+Corner(ScanBtn, 7)
+RegisterAccentBar(ScanBtn)
+
+local CancelScanBtn = Instance.new("TextButton")
+CancelScanBtn.Size = UDim2.new(0.24, -4, 0, 32)
+CancelScanBtn.Position = UDim2.new(0.76, 4, 0, 38)
+CancelScanBtn.BackgroundColor3 = Color3.fromRGB(52, 16, 22)
+CancelScanBtn.Text = "HỦY"
+CancelScanBtn.TextColor3 = Color3.fromRGB(248, 113, 113)
+CancelScanBtn.Font = Enum.Font.GothamBold
+CancelScanBtn.TextSize = 10
+CancelScanBtn.Parent = Pages.HUNT
+Corner(CancelScanBtn, 7)
+
+local HuntScroll = Instance.new("ScrollingFrame")
+HuntScroll.Size = UDim2.new(1, 0, 0, 102)
+HuntScroll.Position = UDim2.new(0, 0, 0, 76)
+HuntScroll.BackgroundColor3 = Color3.fromRGB(16, 16, 20)
+HuntScroll.BackgroundTransparency = 0.25
+HuntScroll.ScrollBarThickness = 3
+HuntScroll.CanvasSize = UDim2.new(0, 0, 0, 0)
+HuntScroll.AutomaticCanvasSize = Enum.AutomaticSize.Y
+HuntScroll.Parent = Pages.HUNT
+Corner(HuntScroll, 7)
+local HuntLayout = Instance.new("UIListLayout")
+HuntLayout.Padding = UDim.new(0, 4)
+HuntLayout.Parent = HuntScroll
+
+-- ==========================================
+-- PAGE 3: EXTRAS (TÍNH NĂNG MỚI)
+-- ==========================================
+local AntiAfkBtn = Instance.new("TextButton")
+AntiAfkBtn.Size = UDim2.new(0.5, -4, 0, 44)
+AntiAfkBtn.Position = UDim2.new(0, 0, 0, 0)
+AntiAfkBtn.BackgroundColor3 = Config.AntiAfk and Themes[Config.Theme] or Color3.fromRGB(24, 24, 30)
+AntiAfkBtn.Text = Config.AntiAfk and "ANTI AFK: ON" or "ANTI AFK: OFF"
+AntiAfkBtn.TextColor3 = Config.AntiAfk and Color3.fromRGB(10, 10, 12) or Color3.fromRGB(235, 235, 245)
+AntiAfkBtn.Font = Enum.Font.GothamBold
+AntiAfkBtn.TextSize = 10
+AntiAfkBtn.Parent = Pages.EXT
+Corner(AntiAfkBtn, 8)
+
+local RejoinBtn = Instance.new("TextButton")
+RejoinBtn.Size = UDim2.new(0.5, -4, 0, 44)
+RejoinBtn.Position = UDim2.new(0.5, 4, 0, 0)
+RejoinBtn.BackgroundColor3 = Color3.fromRGB(24, 24, 30)
+RejoinBtn.Text = "REJOIN SERVER"
+RejoinBtn.TextColor3 = Themes[Config.Theme]
+RejoinBtn.Font = Enum.Font.GothamBold
+RejoinBtn.TextSize = 10
+RejoinBtn.Parent = Pages.EXT
+Corner(RejoinBtn, 8)
+RegisterAccentText(RejoinBtn)
+
+local LowPingHopBtn = Instance.new("TextButton")
+LowPingHopBtn.Size = UDim2.new(0.5, -4, 0, 44)
+LowPingHopBtn.Position = UDim2.new(0, 0, 0, 52)
+LowPingHopBtn.BackgroundColor3 = Color3.fromRGB(24, 24, 30)
+LowPingHopBtn.Text = "HOP ÍT NGƯỜI"
+LowPingHopBtn.TextColor3 = Color3.fromRGB(250, 204, 21)
+LowPingHopBtn.Font = Enum.Font.GothamBold
+LowPingHopBtn.TextSize = 10
+LowPingHopBtn.Parent = Pages.EXT
+Corner(LowPingHopBtn, 8)
+
+local ClearVisitedBtn = Instance.new("TextButton")
+ClearVisitedBtn.Size = UDim2.new(0.5, -4, 0, 44)
+ClearVisitedBtn.Position = UDim2.new(0.5, 4, 0, 52)
+ClearVisitedBtn.BackgroundColor3 = Color3.fromRGB(24, 24, 30)
+ClearVisitedBtn.Text = "RESET LỊCH SỬ SV"
+ClearVisitedBtn.TextColor3 = Color3.fromRGB(248, 113, 113)
+ClearVisitedBtn.Font = Enum.Font.GothamBold
+ClearVisitedBtn.TextSize = 10
+ClearVisitedBtn.Parent = Pages.EXT
+Corner(ClearVisitedBtn, 8)
+
+local StatsBox = Instance.new("TextLabel")
+StatsBox.Size = UDim2.new(1, 0, 0, 72)
+StatsBox.Position = UDim2.new(0, 0, 0, 104)
+StatsBox.BackgroundColor3 = Color3.fromRGB(16, 16, 20)
+StatsBox.Text = "Đang tải thống kê..."
+StatsBox.TextColor3 = Color3.fromRGB(215, 220, 232)
+StatsBox.Font = Enum.Font.Code
+StatsBox.TextSize = 10
+StatsBox.TextWrapped = true
+StatsBox.Parent = Pages.EXT
+Corner(StatsBox, 8)
+
+-- ==========================================
+-- PAGE 4: MARKET
+-- ==========================================
+local ApiBox = Instance.new("TextBox")
+ApiBox.Size = UDim2.new(1, 0, 0, 36)
+ApiBox.Position = UDim2.new(0, 0, 0, 0)
+ApiBox.Text = Config.MarketApiUrl
+ApiBox.Parent = Pages.MKT
+StyleBox(ApiBox, Color3.fromRGB(250, 204, 21), "URL API pool server (tùy chọn)", 10)
+
+local JobBox = Instance.new("TextBox")
+JobBox.Size = UDim2.new(0.78, -4, 0, 38)
+JobBox.Position = UDim2.new(0, 0, 0, 42)
+JobBox.Parent = Pages.MKT
+StyleBox(JobBox, Color3.fromRGB(255, 255, 255), "Nhập JobId để Join", 10)
+
+local JoinJobBtn = Instance.new("TextButton")
+JoinJobBtn.Size = UDim2.new(0.22, -4, 0, 38)
+JoinJobBtn.Position = UDim2.new(0.78, 4, 0, 42)
+JoinJobBtn.BackgroundColor3 = Color3.fromRGB(250, 204, 21)
+JoinJobBtn.Text = "JOIN"
+JoinJobBtn.TextColor3 = Color3.fromRGB(10, 10, 12)
+JoinJobBtn.Font = Enum.Font.GothamBold
+JoinJobBtn.TextSize = 10
+JoinJobBtn.Parent = Pages.MKT
+Corner(JoinJobBtn, 7)
+
+local CopyJobBtn = Instance.new("TextButton")
+CopyJobBtn.Size = UDim2.new(0.42, -4, 0, 40)
+CopyJobBtn.Position = UDim2.new(0, 0, 0, 86)
+CopyJobBtn.BackgroundColor3 = Color3.fromRGB(24, 24, 30)
+CopyJobBtn.Text = "COPY JOBID"
+CopyJobBtn.TextColor3 = Themes[Config.Theme]
+CopyJobBtn.Font = Enum.Font.GothamBold
+CopyJobBtn.TextSize = 10
+CopyJobBtn.Parent = Pages.MKT
+Corner(CopyJobBtn, 7)
+RegisterAccentText(CopyJobBtn)
+
+local StatusLbl = Instance.new("TextLabel")
+StatusLbl.Size = UDim2.new(0.58, -4, 0, 40)
+StatusLbl.Position = UDim2.new(0.42, 4, 0, 86)
+StatusLbl.BackgroundColor3 = Color3.fromRGB(16, 16, 20)
+StatusLbl.Text = "Webhook: " .. (Config.WebhookUrl ~= "" and "Sẵn sàng" or "Chưa đặt")
+StatusLbl.TextColor3 = Color3.fromRGB(215, 218, 230)
+StatusLbl.Font = Enum.Font.Gotham
+StatusLbl.TextSize = 10
+StatusLbl.TextWrapped = true
+StatusLbl.Parent = Pages.MKT
+Corner(StatusLbl, 7)
+
+local BottomNote = Instance.new("TextLabel")
+BottomNote.Size = UDim2.new(1, 0, 0, 38)
+BottomNote.Position = UDim2.new(0, 0, 0, 132)
+BottomNote.BackgroundColor3 = Color3.fromRGB(16, 16, 20)
+BottomNote.Text = "JobId: " .. tostring(game.JobId)
+BottomNote.TextColor3 = Color3.fromRGB(140, 145, 160)
+BottomNote.Font = Enum.Font.Code
+BottomNote.TextSize = 9
+BottomNote.TextTruncate = Enum.TextTruncate.AtEnd
+BottomNote.Parent = Pages.MKT
+Corner(BottomNote, 7)
+
+-- ==========================================
+-- PAGE 5: SETTINGS
+-- ==========================================
+local WebhookBox = Instance.new("TextBox")
+WebhookBox.Size = UDim2.new(0.78, -4, 0, 34)
+WebhookBox.Position = UDim2.new(0, 0, 0, 0)
+WebhookBox.Text = Config.WebhookUrl
+WebhookBox.Parent = Pages.CFG
+StyleBox(WebhookBox, Color3.fromRGB(255, 255, 255), "Discord Webhook URL", 10)
+
+local TestWhBtn = Instance.new("TextButton")
+TestWhBtn.Size = UDim2.new(0.22, -4, 0, 34)
+TestWhBtn.Position = UDim2.new(0.78, 4, 0, 0)
+TestWhBtn.BackgroundColor3 = Color3.fromRGB(24, 24, 30)
+TestWhBtn.Text = "TEST"
+TestWhBtn.TextColor3 = Themes[Config.Theme]
+TestWhBtn.Font = Enum.Font.GothamBold
+TestWhBtn.TextSize = 9
+TestWhBtn.Parent = Pages.CFG
+Corner(TestWhBtn, 7)
+RegisterAccentText(TestWhBtn)
+
+local ImgBox = Instance.new("TextBox")
+ImgBox.Size = UDim2.new(0.78, -4, 0, 34)
+ImgBox.Position = UDim2.new(0, 0, 0, 40)
+ImgBox.Text = Config.ImageInput
+ImgBox.Parent = Pages.CFG
+StyleBox(ImgBox, Themes[Config.Theme], "Link ảnh / rbxassetid:// / ID", 10)
+RegisterAccentText(ImgBox)
+
+local ApplyImgBtn = Instance.new("TextButton")
+ApplyImgBtn.Size = UDim2.new(0.22, -4, 0, 34)
+ApplyImgBtn.Position = UDim2.new(0.78, 4, 0, 40)
+ApplyImgBtn.BackgroundColor3 = Color3.fromRGB(60, 60, 75)
+ApplyImgBtn.Text = "ÁP ẢNH"
+ApplyImgBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+ApplyImgBtn.Font = Enum.Font.GothamBold
+ApplyImgBtn.TextSize = 9
+ApplyImgBtn.Parent = Pages.CFG
+Corner(ApplyImgBtn, 7)
+
+local themeButtons = {}
+for i, tName in ipairs(ThemeOrder) do
+	local b = Instance.new("TextButton")
+	b.Size = UDim2.new(0.2, -4, 0, 38)
+	b.Position = UDim2.new((i - 1) * 0.2, (i > 1 and 4 or 0), 0, 82)
+	b.BackgroundColor3 = Themes[tName]
+	b.BackgroundTransparency = (Config.Theme == tName) and 0.05 or 0.58
+	b.Text = tName:sub(1, 4)
+	b.TextColor3 = Color3.fromRGB(10, 10, 12)
+	b.Font = Enum.Font.GothamBold
+	b.TextSize = 9
+	b.Parent = Pages.CFG
+	Corner(b, 7)
+	themeButtons[tName] = b
+end
+
+local SaveCfgBtn = Instance.new("TextButton")
+SaveCfgBtn.Size = UDim2.new(1, 0, 0, 48)
+SaveCfgBtn.Position = UDim2.new(0, 0, 0, 126)
+SaveCfgBtn.BackgroundColor3 = Themes[Config.Theme]
+SaveCfgBtn.Text = "LƯU CẤU HÌNH"
+SaveCfgBtn.TextColor3 = Color3.fromRGB(10, 10, 12)
+SaveCfgBtn.Font = Enum.Font.GothamBold
+SaveCfgBtn.TextSize = 11
+SaveCfgBtn.Parent = Pages.CFG
+Corner(SaveCfgBtn, 8)
+RegisterAccentBar(SaveCfgBtn)
+
+-- ==========================================
+-- THEME & IMAGE SYNC
+-- ==========================================
+local function ApplyAllImages(input)
+	Config.ImageInput = tostring(input or "")
+	Config.BannerImageId = NormalizeImageInput(Config.ImageInput)
+	for _, img in ipairs(ImageLabels) do
+		img.Image = Config.BannerImageId
+		img.ScaleType = Enum.ScaleType.Crop
+	end
+	SaveConfig()
+end
+
+local function ApplyTheme(name)
+	if not Themes[name] then return end
+	Config.Theme = name
+	local col = Themes[name]
+	for _, s in ipairs(AccentStrokes) do s.Color = col end
+	for _, t in ipairs(AccentTexts) do t.TextColor3 = col end
+	for _, bar in ipairs(AccentBars) do bar.BackgroundColor3 = col end
+	if Config.AutoHop then AutoBtn.BackgroundColor3 = col end
+	if Config.FixLag then FixBtn.BackgroundColor3 = col end
+	if Config.AntiAfk then AntiAfkBtn.BackgroundColor3 = col end
+	for k, btn in pairs(seaButtons) do
+		if Config.SelectedSea == k then btn.BackgroundColor3 = col end
+	end
+	for k, item in pairs(themeButtons) do
+		item.BackgroundTransparency = (k == name) and 0.05 or 0.58
+	end
+	SaveConfig()
+end
+
+for tName, btn in pairs(themeButtons) do
+	btn.MouseButton1Click:Connect(function() ApplyTheme(tName) end)
+end
+
+-- ==========================================
+-- MULTI-ENDPOINT SERVER LOADER (FIX HUNT KHÔNG LOAD ĐƯỢC)
+-- ==========================================
+local function RawHttpGet(url)
+	local req = GetRequestFn()
+	local ok, body = pcall(function()
+		if req then
+			local r = req({
+				Url = url,
+				Method = "GET",
+				Headers = { ["Accept"] = "application/json", ["User-Agent"] = "Mozilla/5.0" },
+			})
+			return r and r.Body
+		end
+		return game:HttpGet(url)
+	end)
+	if ok and type(body) == "string" and #body > 2 then
+		return body
+	end
+	return nil
+end
+
+local function DetectLocalFruits()
+	local found = {}
+	local seen = {}
+	local function scanRoot(root)
+		if not root then return end
+		for _, obj in ipairs(root:GetChildren()) do
+			local name = obj.Name
+			if (obj:IsA("Tool") or name:find("Fruit")) and not name:find("Physical") then
+				if name:find("Fruit") or obj:FindFirstChild("Handle") then
+					local clean = name:gsub(" Fruit", "")
+					if not seen[clean] then
+						seen[clean] = true
+						table.insert(found, clean)
+					end
+				end
+			end
+		end
+	end
+	scanRoot(workspace:FindFirstChild("_WorldOrigin"))
+	scanRoot(workspace)
+	return found
+end
+
+local function EstimateMoonAndClock()
+	local moonPhase = "Unknown"
+	local ok, t = pcall(function() return Lighting.ClockTime end)
+	local clockStr = ok and string.format("%.1fh", t) or "?"
+	pcall(function()
+		local sky = Lighting:FindFirstChildOfClass("Sky")
+		if sky and sky.MoonTextureId ~= "" then
+			moonPhase = "Moon"
+		end
+	end)
+	return moonPhase, clockStr
+end
+
+local function ParseServersFromJson(raw, defaultTag)
+	local out = {}
+	local ok, decoded = pcall(function() return HttpService:JSONDecode(raw) end)
+	if not ok or type(decoded) ~= "table" then return out end
+
+	local arr = decoded.data or decoded.servers or decoded
+	if type(arr) ~= "table" then return out end
+
+	for _, srv in ipairs(arr) do
+		if type(srv) == "table" then
+			local id = tostring(srv.id or srv.jobId or srv.JobId or "")
+			local playing = tonumber(srv.playing or srv.players or 0) or 0
+			local maxP = tonumber(srv.maxPlayers or srv.max or 12) or 12
+			local ping = tonumber(srv.ping or 0) or 0
+			if id ~= "" and id ~= tostring(game.JobId) and not State.VisitedJobs[id] and playing < maxP then
+				local tags = {}
+				if type(srv.tags) == "table" then
+					for _, tg in ipairs(srv.tags) do table.insert(tags, tostring(tg)) end
+				end
+				if #tags == 0 then table.insert(tags, defaultTag or "PUB") end
+				local fruits = {}
+				if type(srv.fruits) == "table" then
+					for _, fr in ipairs(srv.fruits) do table.insert(fruits, tostring(fr)) end
+				end
+				table.insert(out, {
+					jobId = id,
+					playing = playing,
+					maxPlayers = maxP,
+					ping = ping,
+					tags = tags,
+					fruits = fruits,
+				})
+			end
+		end
+	end
+	return out
+end
+
+local function RebuildHuntList(servers)
+	for _, c in ipairs(HuntScroll:GetChildren()) do
+		if c:IsA("Frame") then c:Destroy() end
+	end
+
+	if #servers == 0 then
+		local emptyRow = Instance.new("Frame")
+		emptyRow.Size = UDim2.new(1, -6, 0, 34)
+		emptyRow.BackgroundColor3 = Color3.fromRGB(22, 22, 28)
+		emptyRow.Parent = HuntScroll
+		Corner(emptyRow, 6)
+		local el = Instance.new("TextLabel")
+		el.Size = UDim2.new(1, -12, 1, 0)
+		el.Position = UDim2.new(0, 8, 0, 0)
+		el.BackgroundTransparency = 1
+		el.Text = "Không lấy được danh sách server (thử bấm QUÉT lại hoặc đổi Sea)"
+		el.TextColor3 = Color3.fromRGB(248, 113, 113)
+		el.Font = Enum.Font.Gotham
+		el.TextSize = 9
+		el.TextXAlignment = Enum.TextXAlignment.Left
+		el.Parent = emptyRow
+		return
+	end
+
+	for i = 1, math.min(#servers, 14) do
+		local srv = servers[i]
+		local row = Instance.new("Frame")
+		row.Size = UDim2.new(1, -6, 0, 30)
+		row.BackgroundColor3 = Color3.fromRGB(22, 22, 28)
+		row.Parent = HuntScroll
+		Corner(row, 6)
+
+		local fruitStr = (srv.fruits and #srv.fruits > 0) and (" • 🍎 " .. table.concat(srv.fruits, ", ")) or ""
+		local lbl = Instance.new("TextLabel")
+		lbl.Size = UDim2.new(1, -58, 1, 0)
+		lbl.Position = UDim2.new(0, 8, 0, 0)
+		lbl.BackgroundTransparency = 1
+		lbl.Text = string.format("[%s] %d/%d %dms%s", table.concat(srv.tags, ","), srv.playing, srv.maxPlayers, srv.ping, fruitStr)
+		lbl.TextColor3 = Color3.fromRGB(235, 238, 248)
+		lbl.Font = Enum.Font.Code
+		lbl.TextSize = 9
+		lbl.TextTruncate = Enum.TextTruncate.AtEnd
+		lbl.TextXAlignment = Enum.TextXAlignment.Left
+		lbl.Parent = row
+
+		local go = Instance.new("TextButton")
+		go.Size = UDim2.new(0, 46, 0, 20)
+		go.Position = UDim2.new(1, -50, 0.5, -10)
+		go.BackgroundColor3 = Themes[Config.Theme]
+		go.Text = "HOP"
+		go.TextColor3 = Color3.fromRGB(10, 10, 12)
+		go.Font = Enum.Font.GothamBold
+		go.TextSize = 9
+		go.Parent = row
+		Corner(go, 5)
+		go.MouseButton1Click:Connect(function()
+			State.VisitedJobs[srv.jobId] = true
+			TeleportService:TeleportToPlaceInstance(Config.SeaPlaces[Config.SelectedSea] or game.PlaceId, srv.jobId, LocalPlayer)
+		end)
+	end
+end
+
+local function TeleportToServer(jobId)
+	if State.IsHopping then return end
+	State.IsHopping = true
+	Config.MarketApiUrl = ApiBox.Text
+	Config.WebhookUrl = WebhookBox.Text
+	SaveConfig()
+
+	if jobId and jobId ~= "" then State.VisitedJobs[tostring(jobId)] = true end
+	local placeId = Config.SeaPlaces[Config.SelectedSea] or game.PlaceId
+	local ok, err = pcall(function()
+		if jobId and jobId ~= "" then
+			TeleportService:TeleportToPlaceInstance(placeId, jobId, LocalPlayer)
+		else
+			TeleportService:Teleport(placeId, LocalPlayer)
+		end
+	end)
+
+	if ok then
+		StatusLbl.Text = "Đổi server: Thành công"
+		SendWebhook("SUCCESS", jobId, "Đã gửi yêu cầu Teleport")
+	else
+		StatusLbl.Text = "Đổi server: Thất bại"
+		SendWebhook("FAIL", jobId, tostring(err))
+		State.IsHopping = false
+	end
+	task.delay(6, function() State.IsHopping = false end)
+end
+
+TeleportService.TeleportInitFailed:Connect(function(_, result, msg)
+	State.IsHopping = false
+	local info = tostring(result) .. " - " .. tostring(msg)
+	StatusLbl.Text = "Teleport thất bại"
+	SendWebhook("FAIL", nil, info)
+	if Config.AutoRejoin then
+		task.delay(3, function()
+			pcall(function() TeleportService:Teleport(game.PlaceId, LocalPlayer) end)
+		end)
+	end
+end)
+
+-- ==========================================
+-- EVENTS
+-- ==========================================
+TimeInput.FocusLost:Connect(function()
+	local num = tonumber(TimeInput.Text)
+	if num and num > 0 then
+		Config.HopMinutes = math.clamp(num, 0.1, 240)
+		State.RemainingSeconds = Config.HopMinutes * 60
+		TimeInput.Text = tostring(Config.HopMinutes)
+		HudTimer.Text = FormatTime(State.RemainingSeconds)
+		SaveConfig()
+	else
+		TimeInput.Text = tostring(Config.HopMinutes)
+	end
+end)
+
+AutoBtn.MouseButton1Click:Connect(function()
+	Config.AutoHop = not Config.AutoHop
+	AutoBtn.Text = Config.AutoHop and "AUTO: ON" or "AUTO: OFF"
+	AutoBtn.BackgroundColor3 = Config.AutoHop and Themes[Config.Theme] or Color3.fromRGB(24, 24, 30)
+	AutoBtn.TextColor3 = Config.AutoHop and Color3.fromRGB(10, 10, 12) or Color3.fromRGB(235, 235, 245)
+	HudBadge.Text = Config.AutoHop and ("DEX • " .. Config.SelectedSea) or "DEX HUB"
+	SaveConfig()
+end)
+
+HudBtn.MouseButton1Click:Connect(function()
+	Config.ShowHud = not Config.ShowHud
+	HudFrame.Visible = Config.ShowHud
+	HudBtn.Text = Config.ShowHud and "HUD" or "OFF"
+	SaveConfig()
+end)
+
+FixBtn.MouseButton1Click:Connect(function()
+	ApplyGraphicsMode(not Config.FixLag, Config.UltraPotato)
+	FixBtn.BackgroundColor3 = Config.FixLag and Themes[Config.Theme] or Color3.fromRGB(26, 26, 32)
+	FixBtn.TextColor3 = Config.FixLag and Color3.fromRGB(10, 10, 12) or Color3.fromRGB(225, 225, 235)
+	SaveConfig()
+end)
+
+PotatoBtn.MouseButton1Click:Connect(function()
+	ApplyGraphicsMode(Config.FixLag, not Config.UltraPotato)
+	PotatoBtn.BackgroundColor3 = Config.UltraPotato and Color3.fromRGB(250, 204, 21) or Color3.fromRGB(26, 26, 32)
+	PotatoBtn.TextColor3 = Config.UltraPotato and Color3.fromRGB(10, 10, 12) or Color3.fromRGB(225, 225, 235)
+	SaveConfig()
+end)
+
+AntiAfkBtn.MouseButton1Click:Connect(function()
+	Config.AntiAfk = not Config.AntiAfk
+	AntiAfkBtn.Text = Config.AntiAfk and "ANTI AFK: ON" or "ANTI AFK: OFF"
+	AntiAfkBtn.BackgroundColor3 = Config.AntiAfk and Themes[Config.Theme] or Color3.fromRGB(24, 24, 30)
+	AntiAfkBtn.TextColor3 = Config.AntiAfk and Color3.fromRGB(10, 10, 12) or Color3.fromRGB(235, 235, 245)
+	SaveConfig()
+end)
+
+RejoinBtn.MouseButton1Click:Connect(function()
+	pcall(function() TeleportService:TeleportToPlaceInstance(game.PlaceId, game.JobId, LocalPlayer) end)
+end)
+
+ClearVisitedBtn.MouseButton1Click:Connect(function()
+	State.VisitedJobs = { [tostring(game.JobId)] = true }
+	ClearVisitedBtn.Text = "ĐÃ RESET"
+	task.delay(1, function() ClearVisitedBtn.Text = "RESET LỊCH SỬ SV" end)
+end)
+
+LowPingHopBtn.MouseButton1Click:Connect(function()
+	task.spawn(function()
+		local placeId = Config.SeaPlaces[Config.SelectedSea] or game.PlaceId
+		local raw = RawHttpGet(string.format("https://games.roblox.com/v1/games/%d/servers/Public?sortOrder=Asc&limit=100", placeId))
+		local list = raw and ParseServersFromJson(raw, "LOW") or {}
+		table.sort(list, function(a, b) return a.playing < b.playing end)
+		TeleportToServer(list[1] and list[1].jobId or nil)
+	end)
+end)
+
+HopNowBtn.MouseButton1Click:Connect(function()
+	task.spawn(function()
+		local placeId = Config.SeaPlaces[Config.SelectedSea] or game.PlaceId
+		local raw = RawHttpGet(string.format("https://games.roblox.com/v1/games/%d/servers/Public?sortOrder=Asc&limit=50", placeId))
+		local list = raw and ParseServersFromJson(raw, "HOP") or {}
+		TeleportToServer(list[1] and list[1].jobId or nil)
+	end)
+end)
+
+ScanBtn.MouseButton1Click:Connect(function()
+	if State.IsScanning then return end
+	State.IsScanning = true
+	State.ScanToken += 1
+	local myToken = State.ScanToken
+	ScanBtn.Text = "ĐANG QUÉT..."
+
+	task.spawn(function()
+		local results = {}
+		Config.MarketApiUrl = ApiBox.Text
+		SaveConfig()
+
+		local endpoints = {}
+		if Config.MarketApiUrl ~= "" then
+			table.insert(endpoints, { url = Config.MarketApiUrl, tag = "API" })
+		end
+		local placeId = Config.SeaPlaces[Config.SelectedSea] or game.PlaceId
+		table.insert(endpoints, {
+			url = string.format("https://games.roblox.com/v1/games/%d/servers/Public?sortOrder=Asc&limit=100", placeId),
+			tag = "PUB",
+		})
+		table.insert(endpoints, {
+			url = string.format("https://games.roblox.com/v1/games/%d/servers/Public?sortOrder=Desc&limit=50", placeId),
+			tag = "DESC",
+		})
+
+		for _, ep in ipairs(endpoints) do
+			if myToken ~= State.ScanToken then return end
+			local raw = RawHttpGet(ep.url)
+			if raw then
+				local parsed = ParseServersFromJson(raw, ep.tag)
+				for _, srv in ipairs(parsed) do
+					if Config.FilterFullMoon and ep.tag == "API" then table.insert(srv.tags, "MOON") end
+					if Config.FilterLevi and ep.tag == "API" then table.insert(srv.tags, "LEVI") end
+					if Config.FilterNear4H and ep.tag == "API" then table.insert(srv.tags, "4H") end
+					table.insert(results, srv)
+				end
+				if #results >= 10 then break end
+			end
+		end
+
+		local localFruits = DetectLocalFruits()
+		local moonPhase, clockStr = EstimateMoonAndClock()
+		if #localFruits > 0 or Config.FilterFullMoon or Config.FilterNear4H then
+			table.insert(results, 1, {
+				jobId = tostring(game.JobId),
+				playing = #Players:GetPlayers(),
+				maxPlayers = Players.MaxPlayers,
+				ping = 0,
+				tags = { "SV NÀY", moonPhase, clockStr },
+				fruits = localFruits,
+			})
+		end
+
+		if myToken == State.ScanToken then
+			State.ScannedServers = results
+			RebuildHuntList(results)
+			ScanBtn.Text = "QUÉT (" .. tostring(#results) .. ")"
+			State.IsScanning = false
+		end
+	end)
+end)
+
+CancelScanBtn.MouseButton1Click:Connect(function()
+	State.ScanToken += 1
+	State.IsScanning = false
+	ScanBtn.Text = "QUÉT SERVER + TRÁI"
+end)
+
+JoinJobBtn.MouseButton1Click:Connect(function()
+	if JobBox.Text ~= "" then TeleportToServer(JobBox.Text) end
+end)
+
+CopyJobBtn.MouseButton1Click:Connect(function()
+	if setclipboard then
+		setclipboard(tostring(game.JobId))
+		CopyJobBtn.Text = "ĐÃ COPY"
+		task.delay(1.2, function() CopyJobBtn.Text = "COPY JOBID" end)
+	end
+end)
+
+TestWhBtn.MouseButton1Click:Connect(function()
+	Config.WebhookUrl = WebhookBox.Text
+	SaveConfig()
+	SendWebhook("SUCCESS", tostring(game.JobId), "Test Webhook từ DEX HUB")
+	StatusLbl.Text = "Đã gửi Test WH"
+end)
+
+ApplyImgBtn.MouseButton1Click:Connect(function()
+	ApplyAllImages(ImgBox.Text)
+	ApplyImgBtn.Text = "ĐÃ LƯU"
+	task.delay(1, function() ApplyImgBtn.Text = "ÁP ẢNH" end)
+end)
+
+SaveCfgBtn.MouseButton1Click:Connect(function()
+	Config.WebhookUrl = WebhookBox.Text
+	Config.MarketApiUrl = ApiBox.Text
+	ApplyAllImages(ImgBox.Text)
+	SaveConfig()
+	SaveCfgBtn.Text = "ĐÃ LƯU"
+	task.delay(1, function() SaveCfgBtn.Text = "LƯU CẤU HÌNH" end)
+end)
+
+CloseBtn.MouseButton1Click:Connect(function() Main.Visible = false end)
+
+local circleDragging, circleMoved = false, false
+local circleStart, circlePos = nil, nil
+ToggleCircleBtn.InputBegan:Connect(function(input)
+	if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType.Touch then
+		circleDragging = true
+		circleMoved = false
+		circleStart = input.Position
+		circlePos = ToggleCircleBtn.Position
+	end
+end)
+UserInputService.InputChanged:Connect(function(input)
+	if circleDragging and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType.Touch) then
+		local delta = input.Position - circleStart
+		if delta.Magnitude > 10 then circleMoved = true end
+		ToggleCircleBtn.Position = UDim2.new(
+			circlePos.X.Scale, circlePos.X.Offset + delta.X,
+			circlePos.Y.Scale, circlePos.Y.Offset + delta.Y
+		)
+	end
+end)
+UserInputService.InputEnded:Connect(function(input)
+	if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType.Touch then
+		circleDragging = false
+	end
+end)
+ToggleCircleBtn.Activated:Connect(function()
+	if not circleMoved then Main.Visible = not Main.Visible end
+end)
+
+local acc = 0
+RunService.Heartbeat:Connect(function(dt)
+	acc += dt
+	if acc < 1 then return end
+	acc -= 1
+
+	if Config.AutoHop then
+		State.RemainingSeconds -= 1
+		if State.RemainingSeconds <= 0 then
+			State.RemainingSeconds = Config.HopMinutes * 60
+			HopNowBtn.MouseButton1Click:Fire()
+		end
+	end
+	HudTimer.Text = FormatTime(State.RemainingSeconds)
+
+	if Pages.EXT.Visible then
+		local ping = 0
+		pcall(function() ping = math.floor(Stats:GetValue() or 0) end)
+		local okPing, netPing = pcall(function()
+			return math.floor(game:GetService("Stats").Network.ServerStatsItem["Data Ping"]:GetValue())
+		end)
+		if okPing then ping = netPing end
+		StatsBox.Text = string.format(
+			"Players: %d/%d | Ping: %dms\nVisited SV: %d | Sea: %s\nAnti-AFK: %s | Rejoin: %s",
+			#Players:GetPlayers(), Players.MaxPlayers, ping,
+			#State.VisitedJobs, Config.SelectedSea,
+			Config.AntiAfk and "ON" or "OFF", Config.AutoRejoin and "ON" or "OFF"
+		)
+	end
+end)
