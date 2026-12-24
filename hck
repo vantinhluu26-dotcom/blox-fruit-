@@ -181,7 +181,7 @@ local function LoadChatHistory()
 						end
 					end
 				end
-				while #ChatHistory > 80 do local r = table.remove(ChatHistory, 1); ChatSeen[ChatKey(r)] = nil end
+				while #ChatHistory > 100 do local r = table.remove(ChatHistory, 1); ChatSeen[ChatKey(r)] = nil end
 			end
 		end
 	end)
@@ -220,7 +220,7 @@ local function SendWebhook(title, desc, color, force)
 	end
 	local payload = HttpService:JSONEncode({
 		username = "DEXOFCTB",
-		embeds = {{ title = title, description = desc, color = color or 0x4ADE80, footer = { text = "V13 • " .. os.date("%H:%M:%S") } }}
+		embeds = {{ title = title, description = desc, color = color or 0x4ADE80, footer = { text = "V14 • " .. os.date("%H:%M:%S") } }}
 	})
 	local ok, res = HttpReq({ Url = url, Method = "POST", Headers = { ["Content-Type"] = "application/json" }, Body = payload })
 	if ok and res then
@@ -408,7 +408,7 @@ table.insert(Threads, task.spawn(function()
 					else
 						if not old then
 							old = Instance.new("BillboardGui")
-							old.Name = EspTag; old.Size = UDim2.new(0, 165, 0, 36); old.StudsOffset = Vector3.new(0, 2.5, 0); old.AlwaysOnTop = true; old.Parent = head
+							old.Name = EspTag; old.Size = UDim2.new(0, 175, 0, 38); old.StudsOffset = Vector3.new(0, 2.5, 0); old.AlwaysOnTop = true; old.Parent = head
 							local lbl = Instance.new("TextLabel", old)
 							lbl.Name = "Info"; lbl.Size = UDim2.new(1, 0, 1, 0); lbl.BackgroundColor3 = Color3.fromRGB(12, 28, 22); lbl.BackgroundTransparency = 0.25
 							lbl.TextColor3 = Color3.fromRGB(134, 239, 172); lbl.Font = Enum.Font.GothamBold; lbl.TextSize = 10
@@ -438,20 +438,24 @@ local function QueueNext()
 	end)
 end
 
--- ================= HOP SERVER (8-11P + CHỐNG 773 + LỌC ẢO) =================
+-- ================= HOP SERVER (V14: 8-11P + CHỐNG 773 + KHÔNG KẸT LUỒNG) =================
 local AllIDs, FailedServers = {}, {}
 local foundAnything = ""
 local actualHour = os.date("!*t").hour
-local hopToken, isHopping, hopBusy = 0, false, false
+local hopToken, isHopping = 0, false
 local hopCooldownUntil, hopThread, lastAttemptJob, consecutive773 = 0, nil, "", 0
 local OldJobId = tostring(game.JobId)
 local StatusLbl
+
+local function SaveServerList()
+	pcall(function() if writefile then writefile(ServerFile, HttpService:JSONEncode(AllIDs)) end end)
+end
 
 local function ResetServerListIfNeeded()
 	actualHour = os.date("!*t").hour
 	if type(AllIDs) ~= "table" or #AllIDs == 0 or tonumber(AllIDs[1]) ~= tonumber(actualHour) then
 		AllIDs = { actualHour }
-		pcall(function() if writefile then writefile(ServerFile, HttpService:JSONEncode(AllIDs)) end end)
+		SaveServerList()
 	end
 end
 pcall(function() if isfile and readfile and isfile(ServerFile) then AllIDs = HttpService:JSONDecode(readfile(ServerFile)) end end)
@@ -477,7 +481,7 @@ end)
 
 local function HideServer(id) if id and id ~= "" then FailedServers[tostring(id)] = true; SaveFailed773() end end
 local function StopHop(reason)
-	hopToken += 1; isHopping = false; hopBusy = false; queued = false
+	hopToken += 1; isHopping = false; queued = false
 	if hopThread then pcall(function() task.cancel(hopThread) end); hopThread = nil end
 	ClearHopState()
 	if StatusLbl then StatusLbl.Text = reason or "⏸️ Dừng Hop" end
@@ -507,20 +511,36 @@ local function IsServerHiddenOrVisited(id)
 	return false
 end
 
+local function CallTeleportInstance(jobId)
+	local okAsync = pcall(function()
+		if TeleportService.TeleportAsync then
+			local opts = Instance.new("TeleportOptions")
+			opts.ServerInstanceId = jobId
+			TeleportService:TeleportAsync(PlaceID, { LocalPlayer }, opts)
+		else
+			error("no async")
+		end
+	end)
+	if okAsync then return true end
+	return pcall(function()
+		TeleportService:TeleportToPlaceInstance(PlaceID, jobId, LocalPlayer)
+	end)
+end
+
 local function TryTeleportServer(item, token)
 	if Destroyed or not isHopping or token ~= hopToken then return false end
 	lastAttemptJob = item.id
 	QueueNext()
 	SaveHopState({ fromJob = OldJobId, targetJob = item.id, time = os.time() })
 	if StatusLbl then StatusLbl.Text = ("🚀 %s (%d/%d)"):format(string.sub(item.id, 1, 7), item.playing, item.maxP) end
-	local okHop, errHop = pcall(function() TeleportService:TeleportToPlaceInstance(PlaceID, item.id, LocalPlayer) end)
+	local okHop, errHop = CallTeleportInstance(item.id)
 	if not okHop then
 		HideServer(item.id); queued = false; ClearHopState()
 		NotifyHopResult("FAIL", tostring(errHop), item.id, item.playing .. "/" .. item.maxP)
 		return false
 	end
 	local t0 = os.clock()
-	while (os.clock() - t0) < 3.2 do
+	while (os.clock() - t0) < 3.5 do
 		if Destroyed or not isHopping or token ~= hopToken then return false end
 		if tostring(game.JobId) ~= OldJobId then consecutive773 = 0; return true end
 		if FailedServers[item.id] then return false end
@@ -546,9 +566,13 @@ local function ServerHop(token)
 			local id = tostring(v.id or "")
 			local playing = tonumber(v.playing) or 0
 			local maxP = tonumber(v.maxPlayers) or 0
-			if IsValidJobId(id) and maxP > 0 and playing > 0 and playing < maxP and not IsServerHiddenOrVisited(id) then
+			if IsValidJobId(id) and maxP > 0 and playing < maxP and not IsServerHiddenOrVisited(id) then
 				local entry = { id = id, playing = playing, maxP = maxP }
-				if playing >= minP and playing <= maxPTarget then table.insert(sweetSpot, entry) else table.insert(fallback, entry) end
+				if playing >= minP and playing <= maxPTarget then
+					table.insert(sweetSpot, entry)
+				elseif playing > 0 then
+					table.insert(fallback, entry)
+				end
 			end
 		end
 		table.sort(sweetSpot, function(a, b) return a.playing > b.playing end)
@@ -558,7 +582,9 @@ local function ServerHop(token)
 			if foundAnything == "" then
 				sortOrder = (sortOrder == "Desc") and "Asc" or "Desc"
 				if emptyCycles >= 2 then
-					table.clear(FailedServers); SaveFailed773(); AllIDs = { actualHour }; emptyCycles = 0
+					table.clear(FailedServers); SaveFailed773()
+					AllIDs = { actualHour }; SaveServerList()
+					emptyCycles = 0
 				end
 			end
 			if StatusLbl then StatusLbl.Text = "🔎 Tìm 8-11P..." end
@@ -568,23 +594,23 @@ local function ServerHop(token)
 			for _, item in ipairs(candidates) do
 				if Destroyed or not isHopping or token ~= hopToken then break end
 				table.insert(AllIDs, item.id)
-				pcall(function() if writefile then writefile(ServerFile, HttpService:JSONEncode(AllIDs)) end end)
+				SaveServerList()
 				if TryTeleportServer(item, token) then
-					task.wait(4)
-					if tostring(game.JobId) ~= OldJobId then hopBusy = false; return end
+					task.wait(4.5)
+					if tostring(game.JobId) ~= OldJobId then isHopping = false; return end
 				end
-				task.wait(math.min(6, 1.2 + consecutive773))
+				task.wait(math.min(7, 1.4 + consecutive773))
 			end
 		end
 	end
-	hopBusy = false
+	isHopping = false
 end
 
 local function StartHop(forceImmediate)
-	if Destroyed or hopBusy or isHopping then return end
+	if Destroyed or isHopping then return end
 	local now = os.clock()
 	if not forceImmediate and now < hopCooldownUntil then return end
-	hopBusy = true; isHopping = true; hopCooldownUntil = now + 5; hopToken += 1
+	isHopping = true; hopCooldownUntil = now + 5; hopToken += 1
 	local myToken = hopToken
 	SaveCfg()
 	if StatusLbl then StatusLbl.Text = ("🌐 Hop %d-%dP..."):format(Settings.TargetMinPlayers, Settings.TargetMaxPlayers) end
@@ -592,7 +618,7 @@ local function StartHop(forceImmediate)
 	table.insert(Threads, hopThread)
 end
 
--- ================= MENU NHỎ GỌN (360x228) =================
+-- ================= MENU V14 (GỌN, DỄ BẤM, KHÔNG CẮT) =================
 local ParentGui = SafeGuiParent()
 for _, c in ipairs(ParentGui:GetChildren()) do
 	if c:GetAttribute("DEXOFCTB_UI") == true then pcall(function() c:Destroy() end) end
@@ -603,7 +629,7 @@ Gui.Name = RandName(12); Gui:SetAttribute("DEXOFCTB_UI", true)
 Gui.ResetOnSpawn = false; Gui.IgnoreGuiInset = true; Gui.DisplayOrder = 999999; Gui.Parent = ParentGui
 
 local Banner = Instance.new("Frame")
-Banner.Size = UDim2.new(0, 290, 0, 34); Banner.Position = UDim2.new(0.5, -145, 0, -50)
+Banner.Size = UDim2.new(0, 300, 0, 34); Banner.Position = UDim2.new(0.5, -150, 0, -50)
 Banner.BackgroundColor3 = Color3.fromRGB(14, 34, 26); Banner.Visible = false; Banner.ZIndex = 20; Banner.Parent = Gui
 Instance.new("UICorner", Banner).CornerRadius = UDim.new(0, 8)
 Instance.new("UIStroke", Banner).Color = Color3.fromRGB(74, 222, 128)
@@ -613,24 +639,24 @@ BannerLbl.TextTruncate = Enum.TextTruncate.AtEnd; BannerLbl.Font = Enum.Font.Got
 
 local function ShowBanner(msg)
 	Banner.Visible = true; BannerLbl.Text = "📢 " .. tostring(msg)
-	TweenService:Create(Banner, TweenInfo.new(0.2), { Position = UDim2.new(0.5, -145, 0, 10) }):Play()
+	TweenService:Create(Banner, TweenInfo.new(0.2), { Position = UDim2.new(0.5, -150, 0, 10) }):Play()
 	task.delay(3.5, function()
 		if not Destroyed and Banner then
-			local tw = TweenService:Create(Banner, TweenInfo.new(0.2), { Position = UDim2.new(0.5, -145, 0, -50) })
+			local tw = TweenService:Create(Banner, TweenInfo.new(0.2), { Position = UDim2.new(0.5, -150, 0, -50) })
 			tw:Play(); tw.Completed:Wait(); Banner.Visible = false
 		end
 	end)
 end
 
 local CircleToggle = Instance.new("TextButton")
-CircleToggle.Size = UDim2.new(0, 44, 0, 44); CircleToggle.Position = UDim2.new(1, -56, 0, 12)
-CircleToggle.BackgroundColor3 = Color3.fromRGB(18, 44, 33); CircleToggle.Text = "🌿"; CircleToggle.TextSize = 19
+CircleToggle.Size = UDim2.new(0, 46, 0, 46); CircleToggle.Position = UDim2.new(1, -58, 0, 14)
+CircleToggle.BackgroundColor3 = Color3.fromRGB(18, 44, 33); CircleToggle.Text = "🌿"; CircleToggle.TextSize = 20
 CircleToggle.Visible = false; CircleToggle.ZIndex = 30; CircleToggle.Parent = Gui
 Instance.new("UICorner", CircleToggle).CornerRadius = UDim.new(1, 0)
 Instance.new("UIStroke", CircleToggle).Color = Color3.fromRGB(74, 222, 128)
 
 local Root = Instance.new("Frame")
-Root.Size = UDim2.new(0, 360, 0, 228); Root.Position = UDim2.new(0.5, -180, 0.5, -114)
+Root.Size = UDim2.new(0, 368, 0, 248); Root.Position = UDim2.new(0.5, -184, 0.5, -124)
 Root.BackgroundColor3 = Color3.fromRGB(11, 23, 18); Root.ZIndex = 10; Root.Parent = Gui
 Instance.new("UICorner", Root).CornerRadius = UDim.new(0, 11)
 local rootStroke = Instance.new("UIStroke", Root); rootStroke.Color = Color3.fromRGB(74, 222, 128); rootStroke.Thickness = 1.3
@@ -638,7 +664,7 @@ local rootStroke = Instance.new("UIStroke", Root); rootStroke.Color = Color3.fro
 local RootScale = Instance.new("UIScale", Root)
 local function FitRootScale()
 	local vp = Camera and Camera.ViewportSize or Vector2.new(1280, 720)
-	RootScale.Scale = math.clamp(math.min((vp.X - 16) / 360, (vp.Y - 16) / 228, 1), 0.65, 1.05)
+	RootScale.Scale = math.clamp(math.min((vp.X - 14) / 368, (vp.Y - 14) / 248, 1), 0.65, 1.05)
 end
 FitRootScale()
 if Camera then TrackConn(Camera:GetPropertyChangedSignal("ViewportSize"):Connect(FitRootScale)) end
@@ -649,7 +675,7 @@ Instance.new("UICorner", Top).CornerRadius = UDim.new(0, 11)
 
 local Title = Instance.new("TextLabel", Top)
 Title.Size = UDim2.new(1, -135, 1, 0); Title.Position = UDim2.new(0, 10, 0, 0); Title.BackgroundTransparency = 1
-Title.Text = "🌿 DEXOFCTB V13"; Title.TextColor3 = Color3.fromRGB(187, 247, 208); Title.Font = Enum.Font.GothamBold; Title.TextSize = 11; Title.TextXAlignment = Enum.TextXAlignment.Left
+Title.Text = "🌿 DEXOFCTB V14"; Title.TextColor3 = Color3.fromRGB(187, 247, 208); Title.Font = Enum.Font.GothamBold; Title.TextSize = 11; Title.TextXAlignment = Enum.TextXAlignment.Left
 
 local TelemetryLbl = Instance.new("TextLabel", Top)
 TelemetryLbl.Size = UDim2.new(0, 96, 1, 0); TelemetryLbl.Position = UDim2.new(1, -126, 0, 0); TelemetryLbl.BackgroundTransparency = 1
@@ -678,17 +704,16 @@ do
 	end))
 end
 
-local TabBar = Instance.new("ScrollingFrame", Root)
-TabBar.Size = UDim2.new(1, -12, 0, 28); TabBar.Position = UDim2.new(0, 6, 0, 34)
-TabBar.BackgroundTransparency = 1; TabBar.ScrollBarThickness = 2; TabBar.CanvasSize = UDim2.new(0, 560, 0, 0)
-local TabLayout = Instance.new("UIListLayout", TabBar)
-TabLayout.FillDirection = Enum.FillDirection.Horizontal; TabLayout.Padding = UDim.new(0, 4)
+-- Lưới 2 hàng x 4 tab (không cần kéo ngang)
+local TabGrid = Instance.new("Frame", Root)
+TabGrid.Size = UDim2.new(1, -12, 0, 52); TabGrid.Position = UDim2.new(0, 6, 0, 34); TabGrid.BackgroundTransparency = 1
+local GridLayout = Instance.new("UIGridLayout", TabGrid)
+GridLayout.CellSize = UDim2.new(0.24, 0, 0, 24); GridLayout.CellPadding = UDim2.new(0.013, 0, 0, 4)
 
 local function MakeTab(txt)
-	local b = Instance.new("TextButton", TabBar)
-	b.Size = UDim2.new(0, 66, 1, -2); b.BackgroundColor3 = Color3.fromRGB(26, 52, 40)
-	b.Text = txt; b.TextColor3 = Color3.fromRGB(220, 252, 231); b.Font = Enum.Font.GothamBold; b.TextSize = 9
-	Instance.new("UICorner", b).CornerRadius = UDim.new(0, 6)
+	local b = Instance.new("TextButton", TabGrid)
+	b.BackgroundColor3 = Color3.fromRGB(26, 52, 40); b.Text = txt; b.TextColor3 = Color3.fromRGB(220, 252, 231)
+	b.Font = Enum.Font.GothamBold; b.TextSize = 9; Instance.new("UICorner", b).CornerRadius = UDim.new(0, 6)
 	return b
 end
 
@@ -698,7 +723,7 @@ local TabHopBtn, TabFlyBtn, TabAimBtn, TabLagBtn, TabChatBtn, TabHookBtn, TabAdm
 
 local function MakePanel()
 	local p = Instance.new("Frame", Root)
-	p.Size = UDim2.new(1, -12, 1, -70); p.Position = UDim2.new(0, 6, 0, 65)
+	p.Size = UDim2.new(1, -12, 1, -96); p.Position = UDim2.new(0, 6, 0, 90)
 	p.BackgroundColor3 = Color3.fromRGB(16, 33, 26); p.Visible = false
 	Instance.new("UICorner", p).CornerRadius = UDim.new(0, 8)
 	return p
@@ -723,35 +748,35 @@ for _, pair in ipairs(tabs) do TrackConn(pair[2].MouseButton1Click:Connect(funct
 
 -- Tab Hop
 local MinBox = Instance.new("TextBox", PanelHop)
-MinBox.Size = UDim2.new(0.32, 0, 0, 28); MinBox.Position = UDim2.new(0, 6, 0, 6); MinBox.BackgroundColor3 = Color3.fromRGB(26, 52, 40)
+MinBox.Size = UDim2.new(0.31, 0, 0, 28); MinBox.Position = UDim2.new(0, 6, 0, 6); MinBox.BackgroundColor3 = Color3.fromRGB(26, 52, 40)
 MinBox.Text = tostring(Settings.Minutes); MinBox.TextColor3 = Color3.fromRGB(134, 239, 172); MinBox.Font = Enum.Font.GothamBold; MinBox.TextSize = 10; MinBox.ClearTextOnFocus = false
 Instance.new("UICorner", MinBox).CornerRadius = UDim.new(0, 6)
 
 local ToggleHop = Instance.new("TextButton", PanelHop)
-ToggleHop.Size = UDim2.new(0.32, 0, 0, 28); ToggleHop.Position = UDim2.new(0.35, 0, 0, 6); ToggleHop.Font = Enum.Font.GothamBold; ToggleHop.TextSize = 9
+ToggleHop.Size = UDim2.new(0.32, 0, 0, 28); ToggleHop.Position = UDim2.new(0.34, 0, 0, 6); ToggleHop.Font = Enum.Font.GothamBold; ToggleHop.TextSize = 9
 Instance.new("UICorner", ToggleHop).CornerRadius = UDim.new(0, 6)
 
 local HopNow = Instance.new("TextButton", PanelHop)
-HopNow.Size = UDim2.new(0.30, 0, 0, 28); HopNow.Position = UDim2.new(0.68, 0, 0, 6); HopNow.BackgroundColor3 = Color3.fromRGB(34, 150, 96)
+HopNow.Size = UDim2.new(0.31, 0, 0, 28); HopNow.Position = UDim2.new(0.67, 0, 0, 6); HopNow.BackgroundColor3 = Color3.fromRGB(34, 150, 96)
 HopNow.Text = "HOP 8-11P"; HopNow.TextColor3 = Color3.new(1,1,1); HopNow.Font = Enum.Font.GothamBold; HopNow.TextSize = 9
 Instance.new("UICorner", HopNow).CornerRadius = UDim.new(0, 6)
 
 local CopyJobBtn = Instance.new("TextButton", PanelHop)
-CopyJobBtn.Size = UDim2.new(0.32, 0, 0, 26); CopyJobBtn.Position = UDim2.new(0, 6, 0, 40); CopyJobBtn.BackgroundColor3 = Color3.fromRGB(26, 52, 40)
+CopyJobBtn.Size = UDim2.new(0.31, 0, 0, 26); CopyJobBtn.Position = UDim2.new(0, 6, 0, 40); CopyJobBtn.BackgroundColor3 = Color3.fromRGB(26, 52, 40)
 CopyJobBtn.Text = "COPY JOB"; CopyJobBtn.TextColor3 = Color3.fromRGB(187, 247, 208); CopyJobBtn.Font = Enum.Font.GothamBold; CopyJobBtn.TextSize = 9
 Instance.new("UICorner", CopyJobBtn).CornerRadius = UDim.new(0, 6)
 
 local ClearHopCacheBtn = Instance.new("TextButton", PanelHop)
-ClearHopCacheBtn.Size = UDim2.new(0.32, 0, 0, 26); ClearHopCacheBtn.Position = UDim2.new(0.35, 0, 0, 40); ClearHopCacheBtn.BackgroundColor3 = Color3.fromRGB(56, 78, 68)
+ClearHopCacheBtn.Size = UDim2.new(0.32, 0, 0, 26); ClearHopCacheBtn.Position = UDim2.new(0.34, 0, 0, 40); ClearHopCacheBtn.BackgroundColor3 = Color3.fromRGB(56, 78, 68)
 ClearHopCacheBtn.Text = "RESET 773"; ClearHopCacheBtn.TextColor3 = Color3.fromRGB(220, 252, 231); ClearHopCacheBtn.Font = Enum.Font.GothamBold; ClearHopCacheBtn.TextSize = 9
 Instance.new("UICorner", ClearHopCacheBtn).CornerRadius = UDim.new(0, 6)
 
 local AntiAfkBtn = Instance.new("TextButton", PanelHop)
-AntiAfkBtn.Size = UDim2.new(0.30, 0, 0, 26); AntiAfkBtn.Position = UDim2.new(0.68, 0, 0, 40); AntiAfkBtn.Font = Enum.Font.GothamBold; AntiAfkBtn.TextSize = 9
+AntiAfkBtn.Size = UDim2.new(0.31, 0, 0, 26); AntiAfkBtn.Position = UDim2.new(0.67, 0, 0, 40); AntiAfkBtn.Font = Enum.Font.GothamBold; AntiAfkBtn.TextSize = 9
 Instance.new("UICorner", AntiAfkBtn).CornerRadius = UDim.new(0, 6)
 
 StatusLbl = Instance.new("TextLabel", PanelHop)
-StatusLbl.Size = UDim2.new(1, -12, 0, 76); StatusLbl.Position = UDim2.new(0, 6, 0, 74); StatusLbl.BackgroundTransparency = 1
+StatusLbl.Size = UDim2.new(1, -12, 0, 72); StatusLbl.Position = UDim2.new(0, 6, 0, 74); StatusLbl.BackgroundTransparency = 1
 StatusLbl.TextWrapped = true; StatusLbl.TextXAlignment = Enum.TextXAlignment.Left; StatusLbl.TextYAlignment = Enum.TextYAlignment.Top
 StatusLbl.TextColor3 = Color3.fromRGB(187, 247, 208); StatusLbl.Font = Enum.Font.GothamSemibold; StatusLbl.TextSize = 10
 
@@ -768,20 +793,20 @@ RefreshPlayersBtn.Text = "LÀM MỚI"; RefreshPlayersBtn.TextColor3 = Color3.new
 Instance.new("UICorner", RefreshPlayersBtn).CornerRadius = UDim.new(0, 6)
 
 local PlayerListFrame = Instance.new("ScrollingFrame", PanelFly)
-PlayerListFrame.Size = UDim2.new(1, -12, 0, 64); PlayerListFrame.Position = UDim2.new(0, 6, 0, 34); PlayerListFrame.BackgroundColor3 = Color3.fromRGB(11, 23, 18); PlayerListFrame.ScrollBarThickness = 2
+PlayerListFrame.Size = UDim2.new(1, -12, 0, 60); PlayerListFrame.Position = UDim2.new(0, 6, 0, 34); PlayerListFrame.BackgroundColor3 = Color3.fromRGB(11, 23, 18); PlayerListFrame.ScrollBarThickness = 2
 Instance.new("UICorner", PlayerListFrame).CornerRadius = UDim.new(0, 6)
 local PlayerListLayout = Instance.new("UIListLayout", PlayerListFrame); PlayerListLayout.Padding = UDim.new(0, 3)
 
-local FlyBtn = Instance.new("TextButton", PanelFly); FlyBtn.Size = UDim2.new(0.48, 0, 0, 25); FlyBtn.Position = UDim2.new(0, 6, 0, 103); FlyBtn.Font = Enum.Font.GothamBold; FlyBtn.TextSize = 9; Instance.new("UICorner", FlyBtn).CornerRadius = UDim.new(0, 6)
-local NoclipBtn = Instance.new("TextButton", PanelFly); NoclipBtn.Size = UDim2.new(0.48, 0, 0, 25); NoclipBtn.Position = UDim2.new(0.50, 0, 0, 103); NoclipBtn.Font = Enum.Font.GothamBold; NoclipBtn.TextSize = 9; Instance.new("UICorner", NoclipBtn).CornerRadius = UDim.new(0, 6)
+local FlyBtn = Instance.new("TextButton", PanelFly); FlyBtn.Size = UDim2.new(0.48, 0, 0, 24); FlyBtn.Position = UDim2.new(0, 6, 0, 99); FlyBtn.Font = Enum.Font.GothamBold; FlyBtn.TextSize = 9; Instance.new("UICorner", FlyBtn).CornerRadius = UDim.new(0, 6)
+local NoclipBtn = Instance.new("TextButton", PanelFly); NoclipBtn.Size = UDim2.new(0.48, 0, 0, 24); NoclipBtn.Position = UDim2.new(0.50, 0, 0, 99); NoclipBtn.Font = Enum.Font.GothamBold; NoclipBtn.TextSize = 9; Instance.new("UICorner", NoclipBtn).CornerRadius = UDim.new(0, 6)
 
 local FlySpeedBox = Instance.new("TextBox", PanelFly)
-FlySpeedBox.Size = UDim2.new(0.48, 0, 0, 24); FlySpeedBox.Position = UDim2.new(0, 6, 0, 132); FlySpeedBox.BackgroundColor3 = Color3.fromRGB(26, 52, 40)
+FlySpeedBox.Size = UDim2.new(0.48, 0, 0, 24); FlySpeedBox.Position = UDim2.new(0, 6, 0, 127); FlySpeedBox.BackgroundColor3 = Color3.fromRGB(26, 52, 40)
 FlySpeedBox.Text = tostring(Settings.FlySpeed); FlySpeedBox.TextColor3 = Color3.fromRGB(134, 239, 172); FlySpeedBox.Font = Enum.Font.GothamBold; FlySpeedBox.TextSize = 9; FlySpeedBox.ClearTextOnFocus = false
 Instance.new("UICorner", FlySpeedBox).CornerRadius = UDim.new(0, 6)
 
 local StopAllBtn = Instance.new("TextButton", PanelFly)
-StopAllBtn.Size = UDim2.new(0.48, 0, 0, 24); StopAllBtn.Position = UDim2.new(0.50, 0, 0, 132); StopAllBtn.BackgroundColor3 = Color3.fromRGB(185, 65, 85)
+StopAllBtn.Size = UDim2.new(0.48, 0, 0, 24); StopAllBtn.Position = UDim2.new(0.50, 0, 0, 127); StopAllBtn.BackgroundColor3 = Color3.fromRGB(185, 65, 85)
 StopAllBtn.Text = "DỪNG HẾT"; StopAllBtn.TextColor3 = Color3.new(1,1,1); StopAllBtn.Font = Enum.Font.GothamBold; StopAllBtn.TextSize = 9
 Instance.new("UICorner", StopAllBtn).CornerRadius = UDim.new(0, 6)
 
@@ -790,7 +815,7 @@ local AimBtn = Instance.new("TextButton", PanelAim); AimBtn.Size = UDim2.new(0.4
 local EspBtn = Instance.new("TextButton", PanelAim); EspBtn.Size = UDim2.new(0.48, 0, 0, 28); EspBtn.Position = UDim2.new(0.50, 0, 0, 8); EspBtn.Font = Enum.Font.GothamBold; EspBtn.TextSize = 9; Instance.new("UICorner", EspBtn).CornerRadius = UDim.new(0, 6)
 
 local HoldLbl = Instance.new("TextLabel", PanelAim); HoldLbl.Size = UDim2.new(1, -12, 0, 16); HoldLbl.Position = UDim2.new(0, 6, 0, 42); HoldLbl.BackgroundTransparency = 1; HoldLbl.TextColor3 = Color3.fromRGB(187, 247, 208); HoldLbl.Font = Enum.Font.GothamBold; HoldLbl.TextSize = 9; HoldLbl.TextXAlignment = Enum.TextXAlignment.Left
-local HoldTrack = Instance.new("Frame", PanelAim); HoldTrack.Size = UDim2.new(1, -12, 0, 13); HoldTrack.Position = UDim2.new(0, 6, 0, 60); HoldTrack.BackgroundColor3 = Color3.fromRGB(26, 52, 40); Instance.new("UICorner", HoldTrack).CornerRadius = UDim.new(1, 0)
+local HoldTrack = Instance.new("Frame", PanelAim); HoldTrack.Size = UDim2.new(1, -12, 0, 14); HoldTrack.Position = UDim2.new(0, 6, 0, 60); HoldTrack.BackgroundColor3 = Color3.fromRGB(26, 52, 40); Instance.new("UICorner", HoldTrack).CornerRadius = UDim.new(1, 0)
 local HoldFill = Instance.new("TextButton", HoldTrack); HoldFill.Size = UDim2.new(0.2, 0, 1, 0); HoldFill.BackgroundColor3 = Color3.fromRGB(74, 222, 128); HoldFill.Text = ""; Instance.new("UICorner", HoldFill).CornerRadius = UDim.new(1, 0)
 
 local AimRangeBox = Instance.new("TextBox", PanelAim); AimRangeBox.Size = UDim2.new(1, -12, 0, 26); AimRangeBox.Position = UDim2.new(0, 6, 0, 82); AimRangeBox.BackgroundColor3 = Color3.fromRGB(26, 52, 40); AimRangeBox.Text = tostring(Settings.AimRange); AimRangeBox.TextColor3 = Color3.fromRGB(134, 239, 172); AimRangeBox.Font = Enum.Font.GothamBold; AimRangeBox.TextSize = 10; AimRangeBox.ClearTextOnFocus = false; Instance.new("UICorner", AimRangeBox).CornerRadius = UDim.new(0, 6)
@@ -801,14 +826,14 @@ local LagBox = Instance.new("TextBox", PanelLag); LagBox.Size = UDim2.new(1, -12
 local UpdateBtn = Instance.new("TextButton", PanelLag); UpdateBtn.Size = UDim2.new(1, -12, 0, 28); UpdateBtn.Position = UDim2.new(0, 6, 0, 74); UpdateBtn.BackgroundColor3 = Color3.fromRGB(34, 150, 96); UpdateBtn.Text = "UPDATE SCRIPT"; UpdateBtn.TextColor3 = Color3.new(1,1,1); UpdateBtn.Font = Enum.Font.GothamBold; UpdateBtn.TextSize = 10; Instance.new("UICorner", UpdateBtn).CornerRadius = UDim.new(0, 6)
 
 -- Tab Chat
-local ChatLog = Instance.new("ScrollingFrame", PanelChat); ChatLog.Size = UDim2.new(1, -12, 0, 114); ChatLog.Position = UDim2.new(0, 6, 0, 6); ChatLog.BackgroundColor3 = Color3.fromRGB(11, 23, 18); ChatLog.ScrollBarThickness = 2; Instance.new("UICorner", ChatLog).CornerRadius = UDim.new(0, 6)
+local ChatLog = Instance.new("ScrollingFrame", PanelChat); ChatLog.Size = UDim2.new(1, -12, 0, 110); ChatLog.Position = UDim2.new(0, 6, 0, 6); ChatLog.BackgroundColor3 = Color3.fromRGB(11, 23, 18); ChatLog.ScrollBarThickness = 2; Instance.new("UICorner", ChatLog).CornerRadius = UDim.new(0, 6)
 local ChatLogLbl = Instance.new("TextLabel", ChatLog); ChatLogLbl.Size = UDim2.new(1, -8, 0, 400); ChatLogLbl.Position = UDim2.new(0, 4, 0, 3); ChatLogLbl.BackgroundTransparency = 1; ChatLogLbl.TextWrapped = true; ChatLogLbl.TextYAlignment = Enum.TextYAlignment.Top; ChatLogLbl.TextXAlignment = Enum.TextXAlignment.Left; ChatLogLbl.TextColor3 = Color3.fromRGB(220, 252, 231); ChatLogLbl.Font = Enum.Font.Gotham; ChatLogLbl.TextSize = 9
-local ChatInput = Instance.new("TextBox", PanelChat); ChatInput.Size = UDim2.new(0.75, 0, 0, 26); ChatInput.Position = UDim2.new(0, 6, 0, 125); ChatInput.BackgroundColor3 = Color3.fromRGB(26, 52, 40); ChatInput.PlaceholderText = "Tin nhắn..."; ChatInput.TextColor3 = Color3.fromRGB(220, 252, 231); ChatInput.Font = Enum.Font.Gotham; ChatInput.TextSize = 10; ChatInput.ClearTextOnFocus = false; Instance.new("UICorner", ChatInput).CornerRadius = UDim.new(0, 6)
-local ChatSend = Instance.new("TextButton", PanelChat); ChatSend.Size = UDim2.new(0.21, 0, 0, 26); ChatSend.Position = UDim2.new(0.77, 0, 0, 125); ChatSend.BackgroundColor3 = Color3.fromRGB(74, 222, 128); ChatSend.Text = "GỬI"; ChatSend.TextColor3 = Color3.fromRGB(11, 23, 18); ChatSend.Font = Enum.Font.GothamBold; ChatSend.TextSize = 9; Instance.new("UICorner", ChatSend).CornerRadius = UDim.new(0, 6)
+local ChatInput = Instance.new("TextBox", PanelChat); ChatInput.Size = UDim2.new(0.75, 0, 0, 26); ChatInput.Position = UDim2.new(0, 6, 0, 122); ChatInput.BackgroundColor3 = Color3.fromRGB(26, 52, 40); ChatInput.PlaceholderText = "Tin nhắn..."; ChatInput.TextColor3 = Color3.fromRGB(220, 252, 231); ChatInput.Font = Enum.Font.Gotham; ChatInput.TextSize = 10; ChatInput.ClearTextOnFocus = false; Instance.new("UICorner", ChatInput).CornerRadius = UDim.new(0, 6)
+local ChatSend = Instance.new("TextButton", PanelChat); ChatSend.Size = UDim2.new(0.21, 0, 0, 26); ChatSend.Position = UDim2.new(0.77, 0, 0, 122); ChatSend.BackgroundColor3 = Color3.fromRGB(74, 222, 128); ChatSend.Text = "GỬI"; ChatSend.TextColor3 = Color3.fromRGB(11, 23, 18); ChatSend.Font = Enum.Font.GothamBold; ChatSend.TextSize = 9; Instance.new("UICorner", ChatSend).CornerRadius = UDim.new(0, 6)
 
 -- Tab Hook
 local HookBox = Instance.new("TextBox", PanelHook); HookBox.Size = UDim2.new(1, -12, 0, 24); HookBox.Position = UDim2.new(0, 6, 0, 6); HookBox.BackgroundColor3 = Color3.fromRGB(26, 52, 40); HookBox.Text = Settings.WebhookURL; HookBox.PlaceholderText = "Webhook URL..."; HookBox.TextColor3 = Color3.fromRGB(220, 252, 231); HookBox.Font = Enum.Font.Gotham; HookBox.TextSize = 9; HookBox.ClearTextOnFocus = false; Instance.new("UICorner", HookBox).CornerRadius = UDim.new(0, 6)
-local ChatApiBox = Instance.new("TextBox", PanelHook); ChatApiBox.Size = UDim2.new(1, -12, 0, 24); ChatApiBox.Position = UDim2.new(0, 6, 0, 34); ChatApiBox.BackgroundColor3 = Color3.fromRGB(26, 52, 40); ChatApiBox.Text = Settings.ChatEndpoint; ChatApiBox.PlaceholderText = "Chat API (tùy chọn)"; HookBox.TextColor3 = Color3.fromRGB(220, 252, 231); ChatApiBox.TextColor3 = Color3.fromRGB(187, 247, 208); ChatApiBox.Font = Enum.Font.Gotham; ChatApiBox.TextSize = 9; ChatApiBox.ClearTextOnFocus = false; Instance.new("UICorner", ChatApiBox).CornerRadius = UDim.new(0, 6)
+local ChatApiBox = Instance.new("TextBox", PanelHook); ChatApiBox.Size = UDim2.new(1, -12, 0, 24); ChatApiBox.Position = UDim2.new(0, 6, 0, 34); ChatApiBox.BackgroundColor3 = Color3.fromRGB(26, 52, 40); ChatApiBox.Text = Settings.ChatEndpoint; ChatApiBox.PlaceholderText = "Chat API (tùy chọn)"; ChatApiBox.TextColor3 = Color3.fromRGB(187, 247, 208); ChatApiBox.Font = Enum.Font.Gotham; ChatApiBox.TextSize = 9; ChatApiBox.ClearTextOnFocus = false; Instance.new("UICorner", ChatApiBox).CornerRadius = UDim.new(0, 6)
 local HookToggle = Instance.new("TextButton", PanelHook); HookToggle.Size = UDim2.new(0.48, 0, 0, 26); HookToggle.Position = UDim2.new(0, 6, 0, 64); HookToggle.Font = Enum.Font.GothamBold; HookToggle.TextSize = 9; Instance.new("UICorner", HookToggle).CornerRadius = UDim.new(0, 6)
 local HookTest = Instance.new("TextButton", PanelHook); HookTest.Size = UDim2.new(0.48, 0, 0, 26); HookTest.Position = UDim2.new(0.50, 0, 0, 64); HookTest.BackgroundColor3 = Color3.fromRGB(34, 150, 96); HookTest.Text = "TEST"; HookTest.TextColor3 = Color3.new(1,1,1); HookTest.Font = Enum.Font.GothamBold; HookTest.TextSize = 9; Instance.new("UICorner", HookTest).CornerRadius = UDim.new(0, 6)
 HookTip = Instance.new("TextLabel", PanelHook); HookTip.Size = UDim2.new(1, -12, 0, 44); HookTip.Position = UDim2.new(0, 6, 0, 96); HookTip.BackgroundTransparency = 1; HookTip.TextWrapped = true; HookTip.TextXAlignment = Enum.TextXAlignment.Left; HookTip.TextColor3 = Color3.fromRGB(187, 247, 208); HookTip.Font = Enum.Font.GothamSemibold; HookTip.TextSize = 9; HookTip.Text = "Báo Hop thành công & 773."
@@ -819,7 +844,7 @@ local GrantAdminBtn = Instance.new("TextButton", PanelAdmin); GrantAdminBtn.Size
 local RevokeAdminBtn = Instance.new("TextButton", PanelAdmin); RevokeAdminBtn.Size = UDim2.new(0.48, 0, 0, 24); RevokeAdminBtn.Position = UDim2.new(0.50, 0, 0, 34); RevokeAdminBtn.BackgroundColor3 = Color3.fromRGB(185, 65, 85); RevokeAdminBtn.Text = "- ADMIN"; RevokeAdminBtn.TextColor3 = Color3.new(1,1,1); RevokeAdminBtn.Font = Enum.Font.GothamBold; RevokeAdminBtn.TextSize = 9; Instance.new("UICorner", RevokeAdminBtn).CornerRadius = UDim.new(0, 6)
 local AdminMsgBox = Instance.new("TextBox", PanelAdmin); AdminMsgBox.Size = UDim2.new(1, -12, 0, 24); AdminMsgBox.Position = UDim2.new(0, 6, 0, 62); AdminMsgBox.BackgroundColor3 = Color3.fromRGB(26, 52, 40); AdminMsgBox.PlaceholderText = "Thông báo..."; AdminMsgBox.TextColor3 = Color3.fromRGB(220, 252, 231); AdminMsgBox.Font = Enum.Font.Gotham; AdminMsgBox.TextSize = 9; AdminMsgBox.ClearTextOnFocus = false; Instance.new("UICorner", AdminMsgBox).CornerRadius = UDim.new(0, 6)
 local SendNoticeBtn = Instance.new("TextButton", PanelAdmin); SendNoticeBtn.Size = UDim2.new(1, -12, 0, 24); SendNoticeBtn.Position = UDim2.new(0, 6, 0, 90); SendNoticeBtn.BackgroundColor3 = Color3.fromRGB(34, 150, 96); SendNoticeBtn.Text = "GỬI TB"; SendNoticeBtn.TextColor3 = Color3.new(1,1,1); SendNoticeBtn.Font = Enum.Font.GothamBold; SendNoticeBtn.TextSize = 9; Instance.new("UICorner", SendNoticeBtn).CornerRadius = UDim.new(0, 6)
-local AdminInfo = Instance.new("TextLabel", PanelAdmin); AdminInfo.Size = UDim2.new(1, -12, 0, 30); AdminInfo.Position = UDim2.new(0, 6, 0, 118); AdminInfo.BackgroundTransparency = 1; AdminInfo.TextWrapped = true; AdminInfo.TextXAlignment = Enum.TextXAlignment.Left; AdminInfo.TextColor3 = Color3.fromRGB(187, 247, 208); AdminInfo.Font = Enum.Font.GothamSemibold; AdminInfo.TextSize = 9
+local AdminInfo = Instance.new("TextLabel", PanelAdmin); AdminInfo.Size = UDim2.new(1, -12, 0, 28); AdminInfo.Position = UDim2.new(0, 6, 0, 118); AdminInfo.BackgroundTransparency = 1; AdminInfo.TextWrapped = true; AdminInfo.TextXAlignment = Enum.TextXAlignment.Left; AdminInfo.TextColor3 = Color3.fromRGB(187, 247, 208); AdminInfo.Font = Enum.Font.GothamSemibold; AdminInfo.TextSize = 9
 
 -- Tab Info
 local SupInfo = Instance.new("TextLabel", PanelSup); SupInfo.Size = UDim2.new(1, -12, 0, 80); SupInfo.Position = UDim2.new(0, 6, 0, 6); SupInfo.BackgroundTransparency = 1; SupInfo.TextWrapped = true; SupInfo.TextXAlignment = Enum.TextXAlignment.Left; SupInfo.TextYAlignment = Enum.TextYAlignment.Top; SupInfo.Font = Enum.Font.GothamSemibold; SupInfo.TextSize = 10; SupInfo.TextColor3 = Color3.fromRGB(220, 252, 231); SupInfo.Text = "Discord: https://discord.gg/JswxfZsC2\nAdmin: @ngocthaivn8, @rjqkeb, @bacon261120"
@@ -860,7 +885,7 @@ local function RenderChat()
 	local lines = {}
 	for _, e in ipairs(ChatHistory) do table.insert(lines, ("[%s] %s: %s"):format(e.clock or "00:00", e.user, e.message)) end
 	ChatLogLbl.Text = table.concat(lines, "\n")
-	local h = math.max(114, #lines * 15)
+	local h = math.max(110, #lines * 15)
 	ChatLogLbl.Size = UDim2.new(1, -8, 0, h); ChatLog.CanvasSize = UDim2.new(0, 0, 0, h)
 	ChatLog.CanvasPosition = Vector2.new(0, math.max(0, h - ChatLog.AbsoluteSize.Y))
 end
@@ -869,7 +894,7 @@ local function AppendChat(author, msg, ts, persist)
 	local e = { user = tostring(author or "User"), message = tostring(msg or ""), time = tonumber(ts) or os.time(), clock = os.date("%H:%M", tonumber(ts) or os.time()) }
 	local k = ChatKey(e); if ChatSeen[k] then return end
 	ChatSeen[k] = true; table.insert(ChatHistory, e)
-	while #ChatHistory > 80 do local r = table.remove(ChatHistory, 1); ChatSeen[ChatKey(r)] = nil end
+	while #ChatHistory > 100 do local r = table.remove(ChatHistory, 1); ChatSeen[ChatKey(r)] = nil end
 	if persist ~= false then SaveChatHistory() end
 	RenderChat()
 end
@@ -909,7 +934,7 @@ TrackConn(MinBox.FocusLost:Connect(function() local v = tonumber(MinBox.Text); i
 TrackConn(ToggleHop.MouseButton1Click:Connect(function() Settings.Enabled = not Settings.Enabled; if Settings.Enabled then remain = Settings.Minutes*60 else StopHop("⏸️ Tắt") end; SaveCfg(); RefreshUI() end))
 TrackConn(HopNow.MouseButton1Click:Connect(function() if isHopping then StopHop("⏸️ Hủy") else StartHop(true) end end))
 TrackConn(CopyJobBtn.MouseButton1Click:Connect(function() CopyText(tostring(game.JobId)); ShowBanner("Đã copy JobId") end))
-TrackConn(ClearHopCacheBtn.MouseButton1Click:Connect(function() foundAnything=""; consecutive773=0; table.clear(FailedServers); SaveFailed773(); AllIDs={actualHour}; ShowBanner("Đã reset 773") end))
+TrackConn(ClearHopCacheBtn.MouseButton1Click:Connect(function() foundAnything=""; consecutive773=0; table.clear(FailedServers); SaveFailed773(); AllIDs={actualHour}; SaveServerList(); ShowBanner("Đã reset 773 & cache") end))
 TrackConn(AntiAfkBtn.MouseButton1Click:Connect(function() Settings.AntiAFK = not Settings.AntiAFK; SaveCfg(); RefreshUI() end))
 
 TrackConn(RefreshPlayersBtn.MouseButton1Click:Connect(RefreshPlayerList))
@@ -926,7 +951,7 @@ local function UpdateHold(x)
 	Settings.AimHoldSec = math.floor((0.2 + rel * 9.8) * 10) / 10; LockedAt = os.clock(); SaveCfg(); RefreshHoldBar()
 end
 TrackConn(HoldTrack.InputBegan:Connect(function(i) if i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch then dragHold = true; UpdateHold(i.Position.X) end end))
-TrackConn(UserInputService.InputChanged:Connect(function(i) if dragHold and (i.UserInputType == Enum.UserInputType.MouseMovement or i.UserInputType == Enum.UserInputType.Touch) then UpdateHold(i.Position.X) end end))
+TrackConn(UserInputService.InputChanged:Connect(function(i) if dragHold and (i.UserInputType == Enum.UserInputType.MouseMovement or i.UserInputType.Touch) then UpdateHold(i.Position.X) end end))
 TrackConn(UserInputService.InputEnded:Connect(function(i) if i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch then dragHold = false end end))
 TrackConn(AimRangeBox.FocusLost:Connect(function() local v = tonumber(AimRangeBox.Text); if v then Settings.AimRange = math.clamp(v,30,1500); AimRangeBox.Text = tostring(Settings.AimRange); SaveCfg() end end))
 TrackConn(EspBtn.MouseButton1Click:Connect(function() Settings.EspEnabled = not Settings.EspEnabled; SaveCfg(); RefreshUI() end))
@@ -938,7 +963,7 @@ TrackConn(UpdateBtn.MouseButton1Click:Connect(function() UpdateBtn.Text = "SYNC.
 TrackConn(HookBox.FocusLost:Connect(function() Settings.WebhookURL = NormalizeWebhook(HookBox.Text); HookBox.Text = Settings.WebhookURL; SaveCfg() end))
 TrackConn(ChatApiBox.FocusLost:Connect(function() Settings.ChatEndpoint = string.match(ChatApiBox.Text, "^%s*(.-)%s*$"); SaveCfg() end))
 TrackConn(HookToggle.MouseButton1Click:Connect(function() Settings.WebhookURL = NormalizeWebhook(HookBox.Text); Settings.WebhookEnabled = not Settings.WebhookEnabled; SaveCfg(); RefreshUI() end))
-TrackConn(HookTest.MouseButton1Click:Connect(function() Settings.WebhookURL = NormalizeWebhook(HookBox.Text); Settings.WebhookEnabled = true; SaveCfg(); RefreshUI(); table.insert(Threads, task.spawn(function() SendWebhook("🌿 V13 Test", "Webhook sẵn sàng.", 0x4ADE80, true) end)) end))
+TrackConn(HookTest.MouseButton1Click:Connect(function() Settings.WebhookURL = NormalizeWebhook(HookBox.Text); Settings.WebhookEnabled = true; SaveCfg(); RefreshUI(); table.insert(Threads, task.spawn(function() SendWebhook("🌿 V14 Test", "Webhook sẵn sàng.", 0x4ADE80, true) end)) end))
 
 TrackConn(ChatSend.MouseButton1Click:Connect(function()
 	local msg = ChatInput.Text; if msg == "" then return end; ChatInput.Text = ""
@@ -948,7 +973,12 @@ end))
 
 TrackConn(GrantAdminBtn.MouseButton1Click:Connect(function() if not IsAdmin(LocalPlayer.Name) then ShowBanner("Chỉ Admin!"); return end; local t = string.lower(string.gsub(AdminTargetBox.Text,"^@","")); if t~="" then Admins[t]=true; SaveAdmins(); ShowBanner("Cấp @"..t) end end))
 TrackConn(RevokeAdminBtn.MouseButton1Click:Connect(function() if not IsAdmin(LocalPlayer.Name) then ShowBanner("Chỉ Admin!"); return end; local t = string.lower(string.gsub(AdminTargetBox.Text,"^@","")); if t~="" then Admins[t]=nil; SaveAdmins(); ShowBanner("Xóa @"..t) end end))
-TrackConn(SendNoticeBtn.MouseButton1Click:Connect(function() if not IsAdmin(LocalPlayer.Name) then ShowBanner("Chỉ Admin!"); return end; local m = AdminMsgBox.Text~="" and AdminMsgBox.Text or "Thông báo"; ShowBanner(m); AppendChat("ADMIN @"..LocalPlayer.Name, m, os.time(), true) end))
+TrackConn(SendNoticeBtn.MouseButton1Click:Connect(function()
+	if not IsAdmin(LocalPlayer.Name) then ShowBanner("Chỉ Admin!"); return end
+	local m = AdminMsgBox.Text~="" and AdminMsgBox.Text or "Thông báo"
+	ShowBanner(m); AppendChat("ADMIN @"..LocalPlayer.Name, m, os.time(), true)
+	table.insert(Threads, task.spawn(function() SendWebhook("👑 Admin Notice", "**@"..LocalPlayer.Name..":** "..m, 0x4ADE80) end))
+end))
 TrackConn(CopyInviteBtn.MouseButton1Click:Connect(function() CopyText("https://discord.gg/JswxfZsC2"); ShowBanner("Đã copy Discord") end))
 
 TrackConn(MiniBtn.MouseButton1Click:Connect(function() Root.Visible = false; CircleToggle.Visible = true end))
@@ -985,7 +1015,7 @@ table.insert(Threads, task.spawn(function()
 		local ping = 0
 		pcall(function() ping = math.floor(Stats.Network.ServerStatsItem["Data Ping"]:GetValue()) end)
 		TelemetryLbl.Text = string.format("FPS %d | %dms", fps, ping)
-		if Settings.Enabled and not isHopping and not hopBusy then
+		if Settings.Enabled and not isHopping then
 			remain -= 1
 			if remain <= 0 then remain = Settings.Minutes * 60; StartHop(true)
 			else StatusLbl.Text = "⏳ " .. Fmt(remain) end
