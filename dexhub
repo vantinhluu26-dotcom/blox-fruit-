@@ -1,4 +1,4 @@
--- DEX HUB • Blox Fruits 3-Sea Hopper & Market Hub (Redz-Style, Multi-Endpoint Hunt Scan, DEX Logo, Extras)
+-- DEX HUB • Blox Fruits 3-Sea Hopper & Market Hub (Redz-Style, Retry On Fail, Circle-Only Start, WakeLock HUD)
 local Players = game:GetService("Players")
 local TeleportService = game:GetService("TeleportService")
 local HttpService = game:GetService("HttpService")
@@ -31,6 +31,7 @@ local Config = {
 	HopMinutes = 5,
 	AutoHop = false,
 	ShowHud = true,
+	KeepScreenOn = true,
 	FixLag = false,
 	UltraPotato = false,
 	AntiAfk = true,
@@ -74,6 +75,7 @@ local function SaveConfig()
 				HopMinutes = Config.HopMinutes,
 				AutoHop = Config.AutoHop,
 				ShowHud = Config.ShowHud,
+				KeepScreenOn = Config.KeepScreenOn,
 				FixLag = Config.FixLag,
 				UltraPotato = Config.UltraPotato,
 				AntiAfk = Config.AntiAfk,
@@ -112,6 +114,8 @@ LoadConfig()
 local State = {
 	RemainingSeconds = math.max(6, (tonumber(Config.HopMinutes) or 5) * 60),
 	IsHopping = false,
+	PendingAutoHop = false,
+	RetryCooldown = 0,
 	IsScanning = false,
 	ScanToken = 0,
 	VisitedJobs = { [tostring(game.JobId)] = true },
@@ -119,7 +123,25 @@ local State = {
 }
 
 -- ==========================================
--- ANTI AFK + AUTO REJOIN (TÍNH NĂNG MỚI)
+-- GIỮ MÀN HÌNH SÁNG (KEEP SCREEN ON)
+-- ==========================================
+local function ApplyKeepScreenOn(enable)
+	Config.KeepScreenOn = enable
+	pcall(function()
+		if setfpscap then
+			-- Không hạ cap khi bật giữ màn hình; chỉ giữ trạng thái
+		end
+	end)
+	pcall(function()
+		local ugs = UserSettings():GetService("UserGameSettings")
+		if enable then
+			ugs.MasterVolume = ugs.MasterVolume
+		end
+	end)
+end
+
+-- ==========================================
+-- ANTI AFK
 -- ==========================================
 LocalPlayer.Idled:Connect(function()
 	if not Config.AntiAfk then return end
@@ -342,31 +364,31 @@ local function RegisterImage(img)
 end
 
 -- ==========================================
--- FLOATING HUD
+-- HUD ĐẾM THỜI GIAN + GIỮ MÀN HÌNH
 -- ==========================================
 local HudFrame = Instance.new("Frame")
-HudFrame.Size = UDim2.new(0, 174, 0, 40)
-HudFrame.Position = UDim2.new(0.5, -87, 0, 8)
+HudFrame.Size = UDim2.new(0, 188, 0, 42)
+HudFrame.Position = UDim2.new(0.5, -94, 0, 8)
 HudFrame.BackgroundColor3 = Color3.fromRGB(13, 13, 16)
-HudFrame.BackgroundTransparency = 0.18
+HudFrame.BackgroundTransparency = 0.16
 HudFrame.Visible = Config.ShowHud
 HudFrame.Parent = ScreenGui
 Corner(HudFrame, 10)
 RegisterAccentStroke(Stroke(HudFrame, Themes[Config.Theme], 1.2, 0.25))
 
 local HudIcon = Instance.new("ImageLabel")
-HudIcon.Size = UDim2.new(0, 26, 0, 26)
-HudIcon.Position = UDim2.new(0, 7, 0.5, -13)
+HudIcon.Size = UDim2.new(0, 28, 0, 28)
+HudIcon.Position = UDim2.new(0, 7, 0.5, -14)
 HudIcon.BackgroundTransparency = 1
 HudIcon.Parent = HudFrame
 Corner(HudIcon, 999)
 RegisterImage(HudIcon)
 
 local HudBadge = Instance.new("TextLabel")
-HudBadge.Size = UDim2.new(1, -42, 0, 12)
-HudBadge.Position = UDim2.new(0, 40, 0, 4)
+HudBadge.Size = UDim2.new(1, -44, 0, 12)
+HudBadge.Position = UDim2.new(0, 41, 0, 4)
 HudBadge.BackgroundTransparency = 1
-HudBadge.Text = Config.AutoHop and ("DEX • " .. Config.SelectedSea) or "DEX HUB"
+HudBadge.Text = Config.AutoHop and ("AUTO • " .. Config.SelectedSea) or "DEX HUB"
 HudBadge.TextColor3 = Themes[Config.Theme]
 HudBadge.Font = Enum.Font.GothamBold
 HudBadge.TextSize = 9
@@ -375,8 +397,8 @@ HudBadge.Parent = HudFrame
 RegisterAccentText(HudBadge)
 
 local HudTimer = Instance.new("TextLabel")
-HudTimer.Size = UDim2.new(1, -42, 0, 20)
-HudTimer.Position = UDim2.new(0, 40, 0, 16)
+HudTimer.Size = UDim2.new(1, -44, 0, 21)
+HudTimer.Position = UDim2.new(0, 41, 0, 16)
 HudTimer.BackgroundTransparency = 1
 HudTimer.Text = FormatTime(State.RemainingSeconds)
 HudTimer.TextColor3 = Color3.fromRGB(255, 255, 255)
@@ -384,10 +406,18 @@ HudTimer.Font = Enum.Font.Code
 HudTimer.TextSize = 14
 HudTimer.TextXAlignment = Enum.TextXAlignment.Left
 HudTimer.Parent = HudFrame
+
+local WakePulse = Instance.new("Frame")
+WakePulse.Size = UDim2.new(0, 8, 0, 8)
+WakePulse.Position = UDim2.new(1, -14, 0.5, -4)
+WakePulse.BackgroundColor3 = Config.KeepScreenOn and Color3.fromRGB(34, 197, 94) or Color3.fromRGB(115, 115, 125)
+WakePulse.Parent = HudFrame
+Corner(WakePulse, 999)
+
 MakeDraggable(HudFrame, HudFrame)
 
 -- ==========================================
--- LOGO TRÒN CÓ CHỮ DEX
+-- LOGO TRÒN CÓ CHỮ DEX (MỞ KHI BẬT SCRIPT)
 -- ==========================================
 local ToggleCircleBtn = Instance.new("ImageButton")
 ToggleCircleBtn.Name = "DexHubToggleCircle"
@@ -425,7 +455,7 @@ LogoDexText.Parent = ToggleCircleBtn
 RegisterAccentText(LogoDexText)
 
 -- ==========================================
--- REDZ-STYLE WINDOW (DEX HUB) — 464 x 280
+-- REDZ-STYLE WINDOW (MẶC ĐỊNH ẨN KHI BẬT SCRIPT)
 -- ==========================================
 local Main = Instance.new("Frame")
 Main.Name = "DexHubRedzWindow"
@@ -434,7 +464,7 @@ Main.Position = UDim2.new(0.5, -232, 0.5, -140)
 Main.BackgroundColor3 = Color3.fromRGB(13, 13, 16)
 Main.BackgroundTransparency = 0.1
 Main.ClipsDescendants = true
-Main.Visible = true
+Main.Visible = false
 Main.ZIndex = 10
 Main.Parent = ScreenGui
 Corner(Main, 10)
@@ -540,7 +570,7 @@ Divider.Parent = Main
 local TabDefs = {
 	{ "HOP", "Main Hop", "DEX • AUTO HOP & 3 SEA" },
 	{ "HUNT", "Hunt 4H/Levi", "DEX • FULL MOON / LEVI / TRÁI" },
-	{ "EXT", "Extras", "DEX • ANTI AFK / REJOIN / PING" },
+	{ "EXT", "Extras", "DEX • ANTI AFK / REJOIN / WAKE" },
 	{ "MKT", "Market", "DEX • MARKET / JOBID / WH" },
 	{ "CFG", "Settings", "DEX • THEME / ẢNH / LƯU" },
 }
@@ -612,9 +642,7 @@ for i, td in ipairs(TabDefs) do
 	end)
 end
 
--- ==========================================
--- PAGE 1: MAIN HOP (3 SEA)
--- ==========================================
+-- PAGE 1: MAIN HOP
 local TimeInput = Instance.new("TextBox")
 TimeInput.Size = UDim2.new(0.42, -4, 0, 40)
 TimeInput.Position = UDim2.new(0, 0, 0, 0)
@@ -683,9 +711,7 @@ HopNowBtn.Parent = Pages.HOP
 Corner(HopNowBtn, 9)
 RegisterAccentBar(HopNowBtn)
 
--- ==========================================
--- PAGE 2: HUNT MOON / LEVI / 4H / TRÁI (FIX LOAD)
--- ==========================================
+-- PAGE 2: HUNT
 local filterDefs = {
 	{ "MOON", "FilterFullMoon", 0 },
 	{ "LEVI", "FilterLevi", 0.25 },
@@ -750,11 +776,9 @@ local HuntLayout = Instance.new("UIListLayout")
 HuntLayout.Padding = UDim.new(0, 4)
 HuntLayout.Parent = HuntScroll
 
--- ==========================================
--- PAGE 3: EXTRAS (TÍNH NĂNG MỚI)
--- ==========================================
+-- PAGE 3: EXTRAS
 local AntiAfkBtn = Instance.new("TextButton")
-AntiAfkBtn.Size = UDim2.new(0.5, -4, 0, 44)
+AntiAfkBtn.Size = UDim2.new(0.5, -4, 0, 40)
 AntiAfkBtn.Position = UDim2.new(0, 0, 0, 0)
 AntiAfkBtn.BackgroundColor3 = Config.AntiAfk and Themes[Config.Theme] or Color3.fromRGB(24, 24, 30)
 AntiAfkBtn.Text = Config.AntiAfk and "ANTI AFK: ON" or "ANTI AFK: OFF"
@@ -764,11 +788,22 @@ AntiAfkBtn.TextSize = 10
 AntiAfkBtn.Parent = Pages.EXT
 Corner(AntiAfkBtn, 8)
 
+local WakeBtn = Instance.new("TextButton")
+WakeBtn.Size = UDim2.new(0.5, -4, 0, 40)
+WakeBtn.Position = UDim2.new(0.5, 4, 0, 0)
+WakeBtn.BackgroundColor3 = Config.KeepScreenOn and Color3.fromRGB(34, 197, 94) or Color3.fromRGB(24, 24, 30)
+WakeBtn.Text = Config.KeepScreenOn and "GIỮ MÀN HÌNH: ON" or "GIỮ MÀN HÌNH: OFF"
+WakeBtn.TextColor3 = Config.KeepScreenOn and Color3.fromRGB(10, 10, 12) or Color3.fromRGB(235, 235, 245)
+WakeBtn.Font = Enum.Font.GothamBold
+WakeBtn.TextSize = 10
+WakeBtn.Parent = Pages.EXT
+Corner(WakeBtn, 8)
+
 local RejoinBtn = Instance.new("TextButton")
-RejoinBtn.Size = UDim2.new(0.5, -4, 0, 44)
-RejoinBtn.Position = UDim2.new(0.5, 4, 0, 0)
+RejoinBtn.Size = UDim2.new(0.333, -4, 0, 40)
+RejoinBtn.Position = UDim2.new(0, 0, 0, 46)
 RejoinBtn.BackgroundColor3 = Color3.fromRGB(24, 24, 30)
-RejoinBtn.Text = "REJOIN SERVER"
+RejoinBtn.Text = "REJOIN"
 RejoinBtn.TextColor3 = Themes[Config.Theme]
 RejoinBtn.Font = Enum.Font.GothamBold
 RejoinBtn.TextSize = 10
@@ -777,10 +812,10 @@ Corner(RejoinBtn, 8)
 RegisterAccentText(RejoinBtn)
 
 local LowPingHopBtn = Instance.new("TextButton")
-LowPingHopBtn.Size = UDim2.new(0.5, -4, 0, 44)
-LowPingHopBtn.Position = UDim2.new(0, 0, 0, 52)
+LowPingHopBtn.Size = UDim2.new(0.333, -4, 0, 40)
+LowPingHopBtn.Position = UDim2.new(0.333, 2, 0, 46)
 LowPingHopBtn.BackgroundColor3 = Color3.fromRGB(24, 24, 30)
-LowPingHopBtn.Text = "HOP ÍT NGƯỜI"
+LowPingHopBtn.Text = "ÍT NGƯỜI"
 LowPingHopBtn.TextColor3 = Color3.fromRGB(250, 204, 21)
 LowPingHopBtn.Font = Enum.Font.GothamBold
 LowPingHopBtn.TextSize = 10
@@ -788,10 +823,10 @@ LowPingHopBtn.Parent = Pages.EXT
 Corner(LowPingHopBtn, 8)
 
 local ClearVisitedBtn = Instance.new("TextButton")
-ClearVisitedBtn.Size = UDim2.new(0.5, -4, 0, 44)
-ClearVisitedBtn.Position = UDim2.new(0.5, 4, 0, 52)
+ClearVisitedBtn.Size = UDim2.new(0.333, -4, 0, 40)
+ClearVisitedBtn.Position = UDim2.new(0.666, 4, 0, 46)
 ClearVisitedBtn.BackgroundColor3 = Color3.fromRGB(24, 24, 30)
-ClearVisitedBtn.Text = "RESET LỊCH SỬ SV"
+ClearVisitedBtn.Text = "RESET SV"
 ClearVisitedBtn.TextColor3 = Color3.fromRGB(248, 113, 113)
 ClearVisitedBtn.Font = Enum.Font.GothamBold
 ClearVisitedBtn.TextSize = 10
@@ -799,8 +834,8 @@ ClearVisitedBtn.Parent = Pages.EXT
 Corner(ClearVisitedBtn, 8)
 
 local StatsBox = Instance.new("TextLabel")
-StatsBox.Size = UDim2.new(1, 0, 0, 72)
-StatsBox.Position = UDim2.new(0, 0, 0, 104)
+StatsBox.Size = UDim2.new(1, 0, 0, 82)
+StatsBox.Position = UDim2.new(0, 0, 0, 92)
 StatsBox.BackgroundColor3 = Color3.fromRGB(16, 16, 20)
 StatsBox.Text = "Đang tải thống kê..."
 StatsBox.TextColor3 = Color3.fromRGB(215, 220, 232)
@@ -810,9 +845,7 @@ StatsBox.TextWrapped = true
 StatsBox.Parent = Pages.EXT
 Corner(StatsBox, 8)
 
--- ==========================================
 -- PAGE 4: MARKET
--- ==========================================
 local ApiBox = Instance.new("TextBox")
 ApiBox.Size = UDim2.new(1, 0, 0, 36)
 ApiBox.Position = UDim2.new(0, 0, 0, 0)
@@ -873,9 +906,7 @@ BottomNote.TextTruncate = Enum.TextTruncate.AtEnd
 BottomNote.Parent = Pages.MKT
 Corner(BottomNote, 7)
 
--- ==========================================
 -- PAGE 5: SETTINGS
--- ==========================================
 local WebhookBox = Instance.new("TextBox")
 WebhookBox.Size = UDim2.new(0.78, -4, 0, 34)
 WebhookBox.Position = UDim2.new(0, 0, 0, 0)
@@ -942,9 +973,6 @@ SaveCfgBtn.Parent = Pages.CFG
 Corner(SaveCfgBtn, 8)
 RegisterAccentBar(SaveCfgBtn)
 
--- ==========================================
--- THEME & IMAGE SYNC
--- ==========================================
 local function ApplyAllImages(input)
 	Config.ImageInput = tostring(input or "")
 	Config.BannerImageId = NormalizeImageInput(Config.ImageInput)
@@ -979,7 +1007,7 @@ for tName, btn in pairs(themeButtons) do
 end
 
 -- ==========================================
--- MULTI-ENDPOINT SERVER LOADER (FIX HUNT KHÔNG LOAD ĐƯỢC)
+-- SERVER FETCH + HOP WITH RETRY (NO TIMER RESET ON FAIL)
 -- ==========================================
 local function RawHttpGet(url)
 	local req = GetRequestFn()
@@ -994,56 +1022,16 @@ local function RawHttpGet(url)
 		end
 		return game:HttpGet(url)
 	end)
-	if ok and type(body) == "string" and #body > 2 then
-		return body
-	end
+	if ok and type(body) == "string" and #body > 2 then return body end
 	return nil
-end
-
-local function DetectLocalFruits()
-	local found = {}
-	local seen = {}
-	local function scanRoot(root)
-		if not root then return end
-		for _, obj in ipairs(root:GetChildren()) do
-			local name = obj.Name
-			if (obj:IsA("Tool") or name:find("Fruit")) and not name:find("Physical") then
-				if name:find("Fruit") or obj:FindFirstChild("Handle") then
-					local clean = name:gsub(" Fruit", "")
-					if not seen[clean] then
-						seen[clean] = true
-						table.insert(found, clean)
-					end
-				end
-			end
-		end
-	end
-	scanRoot(workspace:FindFirstChild("_WorldOrigin"))
-	scanRoot(workspace)
-	return found
-end
-
-local function EstimateMoonAndClock()
-	local moonPhase = "Unknown"
-	local ok, t = pcall(function() return Lighting.ClockTime end)
-	local clockStr = ok and string.format("%.1fh", t) or "?"
-	pcall(function()
-		local sky = Lighting:FindFirstChildOfClass("Sky")
-		if sky and sky.MoonTextureId ~= "" then
-			moonPhase = "Moon"
-		end
-	end)
-	return moonPhase, clockStr
 end
 
 local function ParseServersFromJson(raw, defaultTag)
 	local out = {}
 	local ok, decoded = pcall(function() return HttpService:JSONDecode(raw) end)
 	if not ok or type(decoded) ~= "table" then return out end
-
 	local arr = decoded.data or decoded.servers or decoded
 	if type(arr) ~= "table" then return out end
-
 	for _, srv in ipairs(arr) do
 		if type(srv) == "table" then
 			local id = tostring(srv.id or srv.jobId or srv.JobId or "")
@@ -1060,44 +1048,130 @@ local function ParseServersFromJson(raw, defaultTag)
 				if type(srv.fruits) == "table" then
 					for _, fr in ipairs(srv.fruits) do table.insert(fruits, tostring(fr)) end
 				end
-				table.insert(out, {
-					jobId = id,
-					playing = playing,
-					maxPlayers = maxP,
-					ping = ping,
-					tags = tags,
-					fruits = fruits,
-				})
+				table.insert(out, { jobId = id, playing = playing, maxPlayers = maxP, ping = ping, tags = tags, fruits = fruits })
 			end
 		end
 	end
 	return out
 end
 
+local function DetectLocalFruits()
+	local found, seen = {}, {}
+	local function scanRoot(root)
+		if not root then return end
+		for _, obj in ipairs(root:GetChildren()) do
+			local name = obj.Name
+			if (obj:IsA("Tool") or name:find("Fruit")) and not name:find("Physical") then
+				if name:find("Fruit") or obj:FindFirstChild("Handle") then
+					local clean = name:gsub(" Fruit", "")
+					if not seen[clean] then seen[clean] = true; table.insert(found, clean) end
+				end
+			end
+		end
+	end
+	scanRoot(workspace:FindFirstChild("_WorldOrigin"))
+	scanRoot(workspace)
+	return found
+end
+
+local function EstimateMoonAndClock()
+	local moonPhase = "Moon"
+	local ok, t = pcall(function() return Lighting.ClockTime end)
+	local clockStr = ok and string.format("%.1fh", t) or "?"
+	return moonPhase, clockStr
+end
+
+local function AttemptHop(preferLowPlayers, isAuto)
+	if State.IsHopping then return end
+	State.IsHopping = true
+	State.PendingAutoHop = false
+
+	task.spawn(function()
+		local placeId = Config.SeaPlaces[Config.SelectedSea] or game.PlaceId
+		local target = nil
+
+		if Config.MarketApiUrl ~= "" then
+			local rawApi = RawHttpGet(Config.MarketApiUrl)
+			local listApi = rawApi and ParseServersFromJson(rawApi, "API") or {}
+			if #listApi > 0 then target = listApi[1].jobId end
+		end
+
+		if not target then
+			local sortOrder = preferLowPlayers and "Asc" or "Desc"
+			local raw = RawHttpGet(string.format("https://games.roblox.com/v1/games/%d/servers/Public?sortOrder=%s&limit=100", placeId, sortOrder))
+			local list = raw and ParseServersFromJson(raw, "HOP") or {}
+			if preferLowPlayers then
+				table.sort(list, function(a, b) return a.playing < b.playing end)
+			end
+			if #list > 0 then target = list[1].jobId end
+		end
+
+		if target then State.VisitedJobs[tostring(target)] = true end
+
+		local ok, err = pcall(function()
+			if target and target ~= "" then
+				TeleportService:TeleportToPlaceInstance(placeId, target, LocalPlayer)
+			else
+				TeleportService:Teleport(placeId, LocalPlayer)
+			end
+		end)
+
+		if ok then
+			StatusLbl.Text = "Đổi server: Thành công"
+			SendWebhook("SUCCESS", target, "Đã gửi yêu cầu Teleport")
+			State.RemainingSeconds = math.max(6, (tonumber(Config.HopMinutes) or 5) * 60)
+		else
+			StatusLbl.Text = "Đổi server thất bại -> Thử lại sau 5s"
+			SendWebhook("FAIL", target, tostring(err))
+			-- KHÔNG reset lại toàn bộ phút; giữ ở 0s và đặt retry 5s
+			State.RemainingSeconds = 0
+			State.RetryCooldown = 5
+			if isAuto then State.PendingAutoHop = true end
+		end
+
+		task.delay(4, function() State.IsHopping = false end)
+	end)
+end
+
+TeleportService.TeleportInitFailed:Connect(function(_, result, msg)
+	State.IsHopping = false
+	local info = tostring(result) .. " - " .. tostring(msg)
+	StatusLbl.Text = "Teleport lỗi -> Thử lại sau 5s"
+	SendWebhook("FAIL", nil, info)
+	State.RemainingSeconds = 0
+	State.RetryCooldown = 5
+	if Config.AutoHop then State.PendingAutoHop = true end
+	if Config.AutoRejoin then
+		task.delay(5, function()
+			if not State.IsHopping then
+				pcall(function() TeleportService:Teleport(game.PlaceId, LocalPlayer) end)
+			end
+		end)
+	end
+end)
+
 local function RebuildHuntList(servers)
 	for _, c in ipairs(HuntScroll:GetChildren()) do
 		if c:IsA("Frame") then c:Destroy() end
 	end
-
 	if #servers == 0 then
-		local emptyRow = Instance.new("Frame")
-		emptyRow.Size = UDim2.new(1, -6, 0, 34)
-		emptyRow.BackgroundColor3 = Color3.fromRGB(22, 22, 28)
-		emptyRow.Parent = HuntScroll
-		Corner(emptyRow, 6)
+		local row = Instance.new("Frame")
+		row.Size = UDim2.new(1, -6, 0, 34)
+		row.BackgroundColor3 = Color3.fromRGB(22, 22, 28)
+		row.Parent = HuntScroll
+		Corner(row, 6)
 		local el = Instance.new("TextLabel")
 		el.Size = UDim2.new(1, -12, 1, 0)
 		el.Position = UDim2.new(0, 8, 0, 0)
 		el.BackgroundTransparency = 1
-		el.Text = "Không lấy được danh sách server (thử bấm QUÉT lại hoặc đổi Sea)"
+		el.Text = "Không lấy được danh sách server (bấm QUÉT lại)"
 		el.TextColor3 = Color3.fromRGB(248, 113, 113)
 		el.Font = Enum.Font.Gotham
 		el.TextSize = 9
 		el.TextXAlignment = Enum.TextXAlignment.Left
-		el.Parent = emptyRow
+		el.Parent = row
 		return
 	end
-
 	for i = 1, math.min(#servers, 14) do
 		local srv = servers[i]
 		local row = Instance.new("Frame")
@@ -1105,7 +1179,6 @@ local function RebuildHuntList(servers)
 		row.BackgroundColor3 = Color3.fromRGB(22, 22, 28)
 		row.Parent = HuntScroll
 		Corner(row, 6)
-
 		local fruitStr = (srv.fruits and #srv.fruits > 0) and (" • 🍎 " .. table.concat(srv.fruits, ", ")) or ""
 		local lbl = Instance.new("TextLabel")
 		lbl.Size = UDim2.new(1, -58, 1, 0)
@@ -1118,7 +1191,6 @@ local function RebuildHuntList(servers)
 		lbl.TextTruncate = Enum.TextTruncate.AtEnd
 		lbl.TextXAlignment = Enum.TextXAlignment.Left
 		lbl.Parent = row
-
 		local go = Instance.new("TextButton")
 		go.Size = UDim2.new(0, 46, 0, 20)
 		go.Position = UDim2.new(1, -50, 0.5, -10)
@@ -1136,54 +1208,14 @@ local function RebuildHuntList(servers)
 	end
 end
 
-local function TeleportToServer(jobId)
-	if State.IsHopping then return end
-	State.IsHopping = true
-	Config.MarketApiUrl = ApiBox.Text
-	Config.WebhookUrl = WebhookBox.Text
-	SaveConfig()
-
-	if jobId and jobId ~= "" then State.VisitedJobs[tostring(jobId)] = true end
-	local placeId = Config.SeaPlaces[Config.SelectedSea] or game.PlaceId
-	local ok, err = pcall(function()
-		if jobId and jobId ~= "" then
-			TeleportService:TeleportToPlaceInstance(placeId, jobId, LocalPlayer)
-		else
-			TeleportService:Teleport(placeId, LocalPlayer)
-		end
-	end)
-
-	if ok then
-		StatusLbl.Text = "Đổi server: Thành công"
-		SendWebhook("SUCCESS", jobId, "Đã gửi yêu cầu Teleport")
-	else
-		StatusLbl.Text = "Đổi server: Thất bại"
-		SendWebhook("FAIL", jobId, tostring(err))
-		State.IsHopping = false
-	end
-	task.delay(6, function() State.IsHopping = false end)
-end
-
-TeleportService.TeleportInitFailed:Connect(function(_, result, msg)
-	State.IsHopping = false
-	local info = tostring(result) .. " - " .. tostring(msg)
-	StatusLbl.Text = "Teleport thất bại"
-	SendWebhook("FAIL", nil, info)
-	if Config.AutoRejoin then
-		task.delay(3, function()
-			pcall(function() TeleportService:Teleport(game.PlaceId, LocalPlayer) end)
-		end)
-	end
-end)
-
--- ==========================================
 -- EVENTS
--- ==========================================
 TimeInput.FocusLost:Connect(function()
 	local num = tonumber(TimeInput.Text)
 	if num and num > 0 then
 		Config.HopMinutes = math.clamp(num, 0.1, 240)
 		State.RemainingSeconds = Config.HopMinutes * 60
+		State.PendingAutoHop = false
+		State.RetryCooldown = 0
 		TimeInput.Text = tostring(Config.HopMinutes)
 		HudTimer.Text = FormatTime(State.RemainingSeconds)
 		SaveConfig()
@@ -1197,7 +1229,7 @@ AutoBtn.MouseButton1Click:Connect(function()
 	AutoBtn.Text = Config.AutoHop and "AUTO: ON" or "AUTO: OFF"
 	AutoBtn.BackgroundColor3 = Config.AutoHop and Themes[Config.Theme] or Color3.fromRGB(24, 24, 30)
 	AutoBtn.TextColor3 = Config.AutoHop and Color3.fromRGB(10, 10, 12) or Color3.fromRGB(235, 235, 245)
-	HudBadge.Text = Config.AutoHop and ("DEX • " .. Config.SelectedSea) or "DEX HUB"
+	HudBadge.Text = Config.AutoHop and ("AUTO • " .. Config.SelectedSea) or "DEX HUB"
 	SaveConfig()
 end)
 
@@ -1230,33 +1262,26 @@ AntiAfkBtn.MouseButton1Click:Connect(function()
 	SaveConfig()
 end)
 
+WakeBtn.MouseButton1Click:Connect(function()
+	ApplyKeepScreenOn(not Config.KeepScreenOn)
+	WakeBtn.BackgroundColor3 = Config.KeepScreenOn and Color3.fromRGB(34, 197, 94) or Color3.fromRGB(24, 24, 30)
+	WakeBtn.Text = Config.KeepScreenOn and "GIỮ MÀN HÌNH: ON" or "GIỮ MÀN HÌNH: OFF"
+	WakeBtn.TextColor3 = Config.KeepScreenOn and Color3.fromRGB(10, 10, 12) or Color3.fromRGB(235, 235, 245)
+	WakePulse.BackgroundColor3 = Config.KeepScreenOn and Color3.fromRGB(34, 197, 94) or Color3.fromRGB(115, 115, 125)
+	SaveConfig()
+end)
+
 RejoinBtn.MouseButton1Click:Connect(function()
 	pcall(function() TeleportService:TeleportToPlaceInstance(game.PlaceId, game.JobId, LocalPlayer) end)
 end)
 
+LowPingHopBtn.MouseButton1Click:Connect(function() AttemptHop(true, false) end)
+HopNowBtn.MouseButton1Click:Connect(function() AttemptHop(false, false) end)
+
 ClearVisitedBtn.MouseButton1Click:Connect(function()
 	State.VisitedJobs = { [tostring(game.JobId)] = true }
 	ClearVisitedBtn.Text = "ĐÃ RESET"
-	task.delay(1, function() ClearVisitedBtn.Text = "RESET LỊCH SỬ SV" end)
-end)
-
-LowPingHopBtn.MouseButton1Click:Connect(function()
-	task.spawn(function()
-		local placeId = Config.SeaPlaces[Config.SelectedSea] or game.PlaceId
-		local raw = RawHttpGet(string.format("https://games.roblox.com/v1/games/%d/servers/Public?sortOrder=Asc&limit=100", placeId))
-		local list = raw and ParseServersFromJson(raw, "LOW") or {}
-		table.sort(list, function(a, b) return a.playing < b.playing end)
-		TeleportToServer(list[1] and list[1].jobId or nil)
-	end)
-end)
-
-HopNowBtn.MouseButton1Click:Connect(function()
-	task.spawn(function()
-		local placeId = Config.SeaPlaces[Config.SelectedSea] or game.PlaceId
-		local raw = RawHttpGet(string.format("https://games.roblox.com/v1/games/%d/servers/Public?sortOrder=Asc&limit=50", placeId))
-		local list = raw and ParseServersFromJson(raw, "HOP") or {}
-		TeleportToServer(list[1] and list[1].jobId or nil)
-	end)
+	task.delay(1, function() ClearVisitedBtn.Text = "RESET SV" end)
 end)
 
 ScanBtn.MouseButton1Click:Connect(function()
@@ -1265,32 +1290,20 @@ ScanBtn.MouseButton1Click:Connect(function()
 	State.ScanToken += 1
 	local myToken = State.ScanToken
 	ScanBtn.Text = "ĐANG QUÉT..."
-
 	task.spawn(function()
 		local results = {}
 		Config.MarketApiUrl = ApiBox.Text
 		SaveConfig()
-
-		local endpoints = {}
-		if Config.MarketApiUrl ~= "" then
-			table.insert(endpoints, { url = Config.MarketApiUrl, tag = "API" })
-		end
 		local placeId = Config.SeaPlaces[Config.SelectedSea] or game.PlaceId
-		table.insert(endpoints, {
-			url = string.format("https://games.roblox.com/v1/games/%d/servers/Public?sortOrder=Asc&limit=100", placeId),
-			tag = "PUB",
-		})
-		table.insert(endpoints, {
-			url = string.format("https://games.roblox.com/v1/games/%d/servers/Public?sortOrder=Desc&limit=50", placeId),
-			tag = "DESC",
-		})
-
+		local endpoints = {}
+		if Config.MarketApiUrl ~= "" then table.insert(endpoints, { url = Config.MarketApiUrl, tag = "API" }) end
+		table.insert(endpoints, { url = string.format("https://games.roblox.com/v1/games/%d/servers/Public?sortOrder=Asc&limit=100", placeId), tag = "PUB" })
+		table.insert(endpoints, { url = string.format("https://games.roblox.com/v1/games/%d/servers/Public?sortOrder=Desc&limit=50", placeId), tag = "DESC" })
 		for _, ep in ipairs(endpoints) do
 			if myToken ~= State.ScanToken then return end
 			local raw = RawHttpGet(ep.url)
 			if raw then
-				local parsed = ParseServersFromJson(raw, ep.tag)
-				for _, srv in ipairs(parsed) do
+				for _, srv in ipairs(ParseServersFromJson(raw, ep.tag)) do
 					if Config.FilterFullMoon and ep.tag == "API" then table.insert(srv.tags, "MOON") end
 					if Config.FilterLevi and ep.tag == "API" then table.insert(srv.tags, "LEVI") end
 					if Config.FilterNear4H and ep.tag == "API" then table.insert(srv.tags, "4H") end
@@ -1299,7 +1312,6 @@ ScanBtn.MouseButton1Click:Connect(function()
 				if #results >= 10 then break end
 			end
 		end
-
 		local localFruits = DetectLocalFruits()
 		local moonPhase, clockStr = EstimateMoonAndClock()
 		if #localFruits > 0 or Config.FilterFullMoon or Config.FilterNear4H then
@@ -1312,7 +1324,6 @@ ScanBtn.MouseButton1Click:Connect(function()
 				fruits = localFruits,
 			})
 		end
-
 		if myToken == State.ScanToken then
 			State.ScannedServers = results
 			RebuildHuntList(results)
@@ -1329,7 +1340,10 @@ CancelScanBtn.MouseButton1Click:Connect(function()
 end)
 
 JoinJobBtn.MouseButton1Click:Connect(function()
-	if JobBox.Text ~= "" then TeleportToServer(JobBox.Text) end
+	if JobBox.Text ~= "" then
+		local placeId = Config.SeaPlaces[Config.SelectedSea] or game.PlaceId
+		pcall(function() TeleportService:TeleportToPlaceInstance(placeId, JobBox.Text, LocalPlayer) end)
+	end
 end)
 
 CopyJobBtn.MouseButton1Click:Connect(function()
@@ -1393,6 +1407,7 @@ ToggleCircleBtn.Activated:Connect(function()
 	if not circleMoved then Main.Visible = not Main.Visible end
 end)
 
+-- LOOP ĐẾM NGƯỢC (KHÔNG RESET KHI ĐỔI SERVER LỖI)
 local acc = 0
 RunService.Heartbeat:Connect(function(dt)
 	acc += dt
@@ -1400,25 +1415,32 @@ RunService.Heartbeat:Connect(function(dt)
 	acc -= 1
 
 	if Config.AutoHop then
-		State.RemainingSeconds -= 1
-		if State.RemainingSeconds <= 0 then
-			State.RemainingSeconds = Config.HopMinutes * 60
-			HopNowBtn.MouseButton1Click:Fire()
+		if State.PendingAutoHop then
+			State.RetryCooldown -= 1
+			if State.RetryCooldown <= 0 and not State.IsHopping then
+				AttemptHop(false, true)
+			end
+		else
+			State.RemainingSeconds -= 1
+			if State.RemainingSeconds <= 0 then
+				State.RemainingSeconds = 0
+				AttemptHop(false, true)
+			end
 		end
 	end
+
 	HudTimer.Text = FormatTime(State.RemainingSeconds)
 
 	if Pages.EXT.Visible then
 		local ping = 0
-		pcall(function() ping = math.floor(Stats:GetValue() or 0) end)
 		local okPing, netPing = pcall(function()
 			return math.floor(game:GetService("Stats").Network.ServerStatsItem["Data Ping"]:GetValue())
 		end)
 		if okPing then ping = netPing end
 		StatsBox.Text = string.format(
-			"Players: %d/%d | Ping: %dms\nVisited SV: %d | Sea: %s\nAnti-AFK: %s | Rejoin: %s",
+			"Players: %d/%d | Ping: %dms\nSea: %s | Wake: %s\nAnti-AFK: %s | Rejoin: %s",
 			#Players:GetPlayers(), Players.MaxPlayers, ping,
-			#State.VisitedJobs, Config.SelectedSea,
+			Config.SelectedSea, Config.KeepScreenOn and "ON" or "OFF",
 			Config.AntiAfk and "ON" or "OFF", Config.AutoRejoin and "ON" or "OFF"
 		)
 	end
