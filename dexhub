@@ -1,4 +1,4 @@
--- DEX HUB • Blox Fruits 3-Sea Hopper & Market Hub (Redz-Style, Retry On Fail, Circle-Only Start, WakeLock HUD)
+-- DEX HUB • Blox Fruits 3-Sea Hopper & Market Hub (Redz-Style, Retry On Fail, Circle-Only Start, Larger Timer HUD)
 local Players = game:GetService("Players")
 local TeleportService = game:GetService("TeleportService")
 local HttpService = game:GetService("HttpService")
@@ -127,11 +127,6 @@ local State = {
 -- ==========================================
 local function ApplyKeepScreenOn(enable)
 	Config.KeepScreenOn = enable
-	pcall(function()
-		if setfpscap then
-			-- Không hạ cap khi bật giữ màn hình; chỉ giữ trạng thái
-		end
-	end)
 	pcall(function()
 		local ugs = UserSettings():GetService("UserGameSettings")
 		if enable then
@@ -364,52 +359,52 @@ local function RegisterImage(img)
 end
 
 -- ==========================================
--- HUD ĐẾM THỜI GIAN + GIỮ MÀN HÌNH
+-- HUD ĐẾM THỜI GIAN TO HƠN + GIỮ MÀN HÌNH
 -- ==========================================
 local HudFrame = Instance.new("Frame")
-HudFrame.Size = UDim2.new(0, 188, 0, 42)
-HudFrame.Position = UDim2.new(0.5, -94, 0, 8)
+HudFrame.Size = UDim2.new(0, 224, 0, 52)
+HudFrame.Position = UDim2.new(0.5, -112, 0, 10)
 HudFrame.BackgroundColor3 = Color3.fromRGB(13, 13, 16)
-HudFrame.BackgroundTransparency = 0.16
+HudFrame.BackgroundTransparency = 0.14
 HudFrame.Visible = Config.ShowHud
 HudFrame.Parent = ScreenGui
-Corner(HudFrame, 10)
-RegisterAccentStroke(Stroke(HudFrame, Themes[Config.Theme], 1.2, 0.25))
+Corner(HudFrame, 12)
+RegisterAccentStroke(Stroke(HudFrame, Themes[Config.Theme], 1.4, 0.22))
 
 local HudIcon = Instance.new("ImageLabel")
-HudIcon.Size = UDim2.new(0, 28, 0, 28)
-HudIcon.Position = UDim2.new(0, 7, 0.5, -14)
+HudIcon.Size = UDim2.new(0, 34, 0, 34)
+HudIcon.Position = UDim2.new(0, 9, 0.5, -17)
 HudIcon.BackgroundTransparency = 1
 HudIcon.Parent = HudFrame
 Corner(HudIcon, 999)
 RegisterImage(HudIcon)
 
 local HudBadge = Instance.new("TextLabel")
-HudBadge.Size = UDim2.new(1, -44, 0, 12)
-HudBadge.Position = UDim2.new(0, 41, 0, 4)
+HudBadge.Size = UDim2.new(1, -60, 0, 14)
+HudBadge.Position = UDim2.new(0, 50, 0, 6)
 HudBadge.BackgroundTransparency = 1
 HudBadge.Text = Config.AutoHop and ("AUTO • " .. Config.SelectedSea) or "DEX HUB"
 HudBadge.TextColor3 = Themes[Config.Theme]
 HudBadge.Font = Enum.Font.GothamBold
-HudBadge.TextSize = 9
+HudBadge.TextSize = 10
 HudBadge.TextXAlignment = Enum.TextXAlignment.Left
 HudBadge.Parent = HudFrame
 RegisterAccentText(HudBadge)
 
 local HudTimer = Instance.new("TextLabel")
-HudTimer.Size = UDim2.new(1, -44, 0, 21)
-HudTimer.Position = UDim2.new(0, 41, 0, 16)
+HudTimer.Size = UDim2.new(1, -60, 0, 26)
+HudTimer.Position = UDim2.new(0, 50, 0, 20)
 HudTimer.BackgroundTransparency = 1
 HudTimer.Text = FormatTime(State.RemainingSeconds)
 HudTimer.TextColor3 = Color3.fromRGB(255, 255, 255)
 HudTimer.Font = Enum.Font.Code
-HudTimer.TextSize = 14
+HudTimer.TextSize = 20
 HudTimer.TextXAlignment = Enum.TextXAlignment.Left
 HudTimer.Parent = HudFrame
 
 local WakePulse = Instance.new("Frame")
-WakePulse.Size = UDim2.new(0, 8, 0, 8)
-WakePulse.Position = UDim2.new(1, -14, 0.5, -4)
+WakePulse.Size = UDim2.new(0, 10, 0, 10)
+WakePulse.Position = UDim2.new(1, -18, 0.5, -5)
 WakePulse.BackgroundColor3 = Config.KeepScreenOn and Color3.fromRGB(34, 197, 94) or Color3.fromRGB(115, 115, 125)
 WakePulse.Parent = HudFrame
 Corner(WakePulse, 999)
@@ -417,7 +412,7 @@ Corner(WakePulse, 999)
 MakeDraggable(HudFrame, HudFrame)
 
 -- ==========================================
--- LOGO TRÒN CÓ CHỮ DEX (MỞ KHI BẬT SCRIPT)
+-- LOGO TRÒN CÓ CHỮ DEX
 -- ==========================================
 local ToggleCircleBtn = Instance.new("ImageButton")
 ToggleCircleBtn.Name = "DexHubToggleCircle"
@@ -648,7 +643,7 @@ TimeInput.Size = UDim2.new(0.42, -4, 0, 40)
 TimeInput.Position = UDim2.new(0, 0, 0, 0)
 TimeInput.Text = tostring(Config.HopMinutes)
 TimeInput.Parent = Pages.HOP
-StyleBox(TimeInput, Themes[Config.Theme], "Phút (vd: 5)", 13)
+StyleBox(TimeInput, Themes[Config.Theme], "Phút (vd: 5)", 14)
 RegisterAccentText(TimeInput)
 
 local AutoBtn = Instance.new("TextButton")
@@ -1007,7 +1002,7 @@ for tName, btn in pairs(themeButtons) do
 end
 
 -- ==========================================
--- SERVER FETCH + HOP WITH RETRY (NO TIMER RESET ON FAIL)
+-- SERVER FETCH + HOP WITH RETRY
 -- ==========================================
 local function RawHttpGet(url)
 	local req = GetRequestFn()
@@ -1123,7 +1118,6 @@ local function AttemptHop(preferLowPlayers, isAuto)
 		else
 			StatusLbl.Text = "Đổi server thất bại -> Thử lại sau 5s"
 			SendWebhook("FAIL", target, tostring(err))
-			-- KHÔNG reset lại toàn bộ phút; giữ ở 0s và đặt retry 5s
 			State.RemainingSeconds = 0
 			State.RetryCooldown = 5
 			if isAuto then State.PendingAutoHop = true end
@@ -1407,7 +1401,6 @@ ToggleCircleBtn.Activated:Connect(function()
 	if not circleMoved then Main.Visible = not Main.Visible end
 end)
 
--- LOOP ĐẾM NGƯỢC (KHÔNG RESET KHI ĐỔI SERVER LỖI)
 local acc = 0
 RunService.Heartbeat:Connect(function(dt)
 	acc += dt
